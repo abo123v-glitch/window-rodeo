@@ -73,9 +73,9 @@ In more of a hurry? Hold <kbd>⌥</kbd> and click, or swipe a tile sideways with
 
 Prefer something plainer? There's a **Grid** grouped by app and a compact **List** too. One click switches between all four.
 
-### Groups that remember
+### Groups for each project
 
-Select the windows for one project, name the group, and it stays in the bar at the top. One click brings back exactly those windows, across apps, ready to raise together or tile side by side.
+Select the windows for one project, name the group, and it stays in the bar at the top. One click shows exactly those windows, across apps, ready to raise together or tile side by side. A group lasts for as long as its windows stay open.
 
 <p align="center">
   <img src="docs/img/groups.jpg" alt="The Client work group filtered: five windows from four apps, all selected">
