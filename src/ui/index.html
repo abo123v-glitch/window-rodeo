@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'">
+<title>WindowSweep</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="overlay" hidden>
+  <header>
+    <input id="search" type="text" placeholder="Type to find a window" spellcheck="false" autocomplete="off">
+    <div id="chips"></div>
+    <div id="count"></div>
+  </header>
+
+  <main id="scroll">
+    <div id="content"></div>
+    <div id="lasso" hidden></div>
+  </main>
+
+  <footer>
+    <div id="hint">
+      <span><b>Drag</b> to select many</span>
+      <span><b>Click</b> to pick</span>
+      <span><b>Double-click</b> to go to it</span>
+      <span><b>⌥ click</b> to close at once</span>
+      <span><b>Esc</b> to leave</span>
+    </div>
+    <div id="actions" hidden>
+      <span id="selcount"></span>
+      <button data-act="close" class="primary">Close <kbd>⌫</kbd></button>
+      <button data-act="group">Group <kbd>⌘G</kbd></button>
+      <button data-act="raise">Bring forward <kbd>↩</kbd></button>
+      <button data-act="arrange">Side by side <kbd>⌘T</kbd></button>
+      <button data-act="minimize">Minimize <kbd>⌘M</kbd></button>
+      <button data-act="clear" class="quiet">Clear <kbd>Esc</kbd></button>
+    </div>
+  </footer>
+
+  <div id="prompt" hidden>
+    <form id="promptForm">
+      <label for="groupName">Name this group</label>
+      <input id="groupName" type="text" maxlength="40" spellcheck="false" autocomplete="off">
+      <div class="row">
+        <button type="button" id="promptCancel" class="quiet">Cancel</button>
+        <button type="submit" class="primary">Save group</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="setup" hidden>
+  <h1>One step before it works</h1>
+  <p>WindowSweep needs permission to see and close your windows.</p>
+  <ol>
+    <li>Press the button below. System Settings opens.</li>
+    <li>Turn on the switch next to <b>WindowSweep</b>.</li>
+    <li>Come back. This box closes by itself.</li>
+  </ol>
+  <div class="row">
+    <button id="setupQuit" class="quiet">Later</button>
+    <button id="grant" class="primary">Open System Settings</button>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
