@@ -110,18 +110,18 @@ func allWindows(pid: pid_t, expectMore: Bool) -> [(CGWindowID, AXUIElement)] {
 
 // MARK: - CG snapshot (which window ids exist, and which are on screen now)
 
-struct CGInfo { var onScreen: Bool; var pid: pid_t }
+struct CGInfo { var onScreen: Bool; var pid: pid_t; var z: Int }
 
 func cgSnapshot() -> [CGWindowID: CGInfo] {
     var map: [CGWindowID: CGInfo] = [:]
     guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else { return map }
-    for w in list {
+    for (z, w) in list.enumerated() {
         guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
               let wid = w[kCGWindowNumber as String] as? Int,
               let pid = w[kCGWindowOwnerPID as String] as? Int else { continue }
         let on = (w[kCGWindowIsOnscreen as String] as? Bool) ?? false
-        map[CGWindowID(wid)] = CGInfo(onScreen: on, pid: pid_t(pid))
+        map[CGWindowID(wid)] = CGInfo(onScreen: on, pid: pid_t(pid), z: z)
     }
     return map
 }
@@ -172,6 +172,7 @@ func cmdList() {
                 "title": title,
                 "minimized": minimized,
                 "onScreen": cg[wid]?.onScreen ?? false,
+                "z": cg[wid]?.z ?? 99999,
                 "x": Int(pos.x), "y": Int(pos.y), "w": Int(size.width), "h": Int(size.height),
             ]
             if let doc: String = attr(el, kAXDocumentAttribute), let url = URL(string: doc), url.isFileURL {

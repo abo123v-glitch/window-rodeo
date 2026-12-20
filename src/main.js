@@ -3,22 +3,37 @@ const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
-// First one that macOS lets us take. No Option key: Option-click closes windows.
-const HOTKEYS = ['Control+Command+W', 'Control+Shift+Space', 'F13'];
-let HOTKEY = '';
-const hotkeyLabel = () =>
-  HOTKEY.replace('Control', '⌃').replace('Command', '⌘').replace('Shift', '⇧').replace('Space', 'Space').replace(/\+/g, '');
 const HELPER = app.isPackaged
   ? path.join(process.resourcesPath, 'winctl')
   : path.join(__dirname, '..', 'native', 'winctl');
 
-let win = null;
+// Fallbacks if the chosen hotkey is taken. No Option key: Option-click closes windows.
+const HOTKEY_FALLBACKS = ['Control+Command+W', 'Control+Shift+Space', 'F13'];
+const LEAVE_MS = 190; // closing animation
+const LINGER_MS = 220; // stay invisible a moment longer, so leftover scrolling does not reach the app behind
+
+const DEFAULTS = {
+  hotkey: 'Control+Command+W',
+  gesture: true,
+  allScreens: true,
+  bgOpacity: 0.8,
+  blur: 26,
+  hoverZoom: 1.7,
+  tileSize: 236,
+  sort: 'app',
+  view: 'grid',
+  motion: true,
+};
+
+const wins = new Map(); // display id -> BrowserWindow
 let tray = null;
-let mode = 'hidden'; // hidden | overlay | setup
+let mode = 'hidden'; // hidden | overlay | leaving | setup
 let trustTimer = null;
 let gestureProc = null;
-const thumbDir = () => path.join(app.getPath('temp'), 'windowsweep-thumbs');
+let activeHotkey = '';
+let settings = { ...DEFAULTS };
 const iconCache = new Map();
+const thumbDir = () => path.join(app.getPath('temp'), 'windowsweep-thumbs');
 
 const DEV_RUN = !!(process.env.WS_SHOT || process.env.WS_DEBUG);
 if (!DEV_RUN && !app.requestSingleInstanceLock()) app.quit();
@@ -49,10 +64,13 @@ async function loadIcons(apps) {
 // ---------- settings ----------
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-let settings = { gesture: true };
+
 function loadSettings() {
-  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch {}
+  try {
+    settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) };
+  } catch {}
 }
+
 function saveSettings() {
   try {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
@@ -60,11 +78,64 @@ function saveSettings() {
   } catch {}
 }
 
+const hotkeyLabel = (k = activeHotkey) =>
+  (k || '')
+    .replace('Control', '⌃').replace('Command', '⌘').replace('Shift', '⇧').replace('Alt', '⌥')
+    .replace(/\+/g, '');
+
+function registerHotkey(wanted) {
+  globalShortcut.unregisterAll();
+  const tryList = [wanted, ...HOTKEY_FALLBACKS.filter((k) => k !== wanted)];
+  activeHotkey = tryList.find((k) => {
+    try { return k && globalShortcut.register(k, toggle); } catch { return false; }
+  }) || '';
+  return activeHotkey === wanted;
+}
+
+function publicState() {
+  return {
+    settings,
+    hotkey: hotkeyLabel(),
+    openAtLogin: app.getLoginItemSettings().openAtLogin,
+    screens: screen.getAllDisplays().length,
+    canBlur: !!setBlur,
+  };
+}
+
+function broadcast(channel, payload, except) {
+  for (const w of wins.values()) {
+    if (w !== except && !w.isDestroyed()) w.webContents.send(channel, payload);
+  }
+}
+
+// ---------- real background blur (private macOS call, optional) ----------
+
+let setBlur = null;
+try {
+  const koffi = require('koffi');
+  const sky = koffi.load('/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight');
+  const conn = sky.func('int CGSMainConnectionID()');
+  const blur = sky.func('int CGSSetWindowBackgroundBlurRadius(int cid, uint32_t wid, int radius)');
+  setBlur = (w, radius) => {
+    const m = /window:(\d+)/.exec(w.getMediaSourceId());
+    if (m) blur(conn(), Number(m[1]), Math.max(0, Math.round(radius)));
+  };
+} catch (e) {
+  if (process.env.WS_DEBUG) console.log('BLURERR', String(e && e.message).slice(0, 300));
+}
+
+function applyBlur() {
+  if (!setBlur) return;
+  for (const w of wins.values()) {
+    try { setBlur(w, settings.blur); } catch {}
+  }
+}
+
 // ---------- trackpad: four fingers up opens, four fingers down leaves ----------
 
 function startGesture() {
   stopGesture();
-  if (!settings.gesture) return;
+  if (!settings.gesture || DEV_RUN) return;
   try {
     gestureProc = spawn(HELPER, ['gesture'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let buf = '';
@@ -80,7 +151,6 @@ function startGesture() {
     gestureProc.on('error', () => {});
     const mine = gestureProc;
     mine.on('exit', () => {
-      // came back from a crash or a trackpad reconnect: start listening again
       if (gestureProc === mine && settings.gesture && !app.isQuitting) {
         gestureProc = null;
         setTimeout(startGesture, 3000);
@@ -91,8 +161,9 @@ function startGesture() {
 
 function stopGesture() {
   if (gestureProc) {
-    try { gestureProc.kill(); } catch {}
+    const p = gestureProc;
     gestureProc = null;
+    try { p.kill(); } catch {}
   }
 }
 
@@ -115,10 +186,10 @@ function saveGroups(groups) {
   } catch {}
 }
 
-// ---------- window ----------
+// ---------- windows: one overlay per screen ----------
 
 function createWindow() {
-  win = new BrowserWindow({
+  const w = new BrowserWindow({
     show: false,
     frame: false,
     transparent: true,
@@ -135,100 +206,187 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
-  win.loadFile(path.join(__dirname, 'ui', 'index.html'));
-  win.on('blur', () => {
-    if (mode === 'overlay' && !process.env.WS_KEEP_OPEN) hideOverlay();
+  w.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  w.on('blur', () => {
+    if (process.env.WS_KEEP_OPEN) return;
+    // moving between our own screens is not leaving
+    setTimeout(() => {
+      if (mode === 'overlay' && !BrowserWindow.getFocusedWindow()) hideOverlay();
+    }, 80);
   });
-  win.on('close', (e) => {
+  w.on('close', (e) => {
     if (!app.isQuitting) {
       e.preventDefault();
       hideOverlay();
     }
   });
+  return w;
+}
+
+function syncWindows() {
+  const displays = screen.getAllDisplays();
+  const ids = new Set(displays.map((d) => d.id));
+  for (const [id, w] of wins) {
+    if (!ids.has(id)) {
+      wins.delete(id);
+      w.destroy();
+    }
+  }
+  for (const d of displays) if (!wins.has(d.id)) wins.set(d.id, createWindow());
+}
+
+function whenLoaded(w) {
+  return w.webContents.isLoading()
+    ? new Promise((r) => w.webContents.once('did-finish-load', r))
+    : Promise.resolve();
+}
+
+function cursorDisplay() {
+  return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+}
+
+function hideNow() {
+  clearInterval(trustTimer);
+  for (const w of wins.values()) if (!w.isDestroyed()) w.hide();
+  mode = 'hidden';
+  if (!process.env.WS_KEEP_OPEN) app.hide(); // hand focus back to the app that was in front
 }
 
 function hideOverlay() {
-  if (!win || mode === 'hidden') return;
-  mode = 'hidden';
-  clearInterval(trustTimer);
-  win.hide();
-  // hand focus back to whatever app was in front
-  if (!process.env.WS_KEEP_OPEN) app.hide();
+  if (mode === 'hidden' || mode === 'leaving') return;
+  if (mode === 'setup' || !settings.motion) return hideNow();
+  mode = 'leaving';
+  broadcast('leave');
+  setTimeout(hideNow, LEAVE_MS + LINGER_MS);
 }
 
-function showSetup() {
+async function showSetup() {
   mode = 'setup';
-  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const w = 520, h = 340;
-  win.setAlwaysOnTop(false);
-  win.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true });
-  win.setBounds({
-    x: Math.round(d.workArea.x + (d.workArea.width - w) / 2),
-    y: Math.round(d.workArea.y + (d.workArea.height - h) / 2),
-    width: w,
-    height: h,
+  syncWindows();
+  const d = cursorDisplay();
+  const w = wins.get(d.id);
+  await whenLoaded(w);
+  const bw = 520, bh = 340;
+  w.setAlwaysOnTop(false);
+  w.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true });
+  w.setBounds({
+    x: Math.round(d.workArea.x + (d.workArea.width - bw) / 2),
+    y: Math.round(d.workArea.y + (d.workArea.height - bh) / 2),
+    width: bw,
+    height: bh,
   });
-  win.webContents.send('mode', { mode: 'setup', hotkey: hotkeyLabel() });
-  win.show();
+  if (setBlur) try { setBlur(w, 0); } catch {}
+  w.webContents.send('mode', { mode: 'setup', ...publicState() });
+  w.show();
   app.focus({ steal: true });
-  win.focus();
+  w.focus();
   clearInterval(trustTimer);
   trustTimer = setInterval(async () => {
     const t = await helper(['trust']);
     if (t.trusted) {
       clearInterval(trustTimer);
+      w.hide();
+      mode = 'hidden';
       showOverlay();
     }
   }, 1500);
 }
 
-async function showOverlay() {
+async function showOverlay(extra = {}) {
+  if (mode === 'overlay' || mode === 'leaving') return;
   const t = await helper(['trust']);
   if (!t.trusted) return showSetup();
+  if (mode !== 'hidden') return;
   mode = 'overlay';
-  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-  win.setAlwaysOnTop(true, 'pop-up-menu');
-  win.setBounds(d.workArea);
-  win.webContents.send('mode', { mode: 'overlay', hotkey: hotkeyLabel() });
-  win.show();
-  app.focus({ steal: true });
-  win.focus();
-  win.webContents.focus();
+  syncWindows();
+  const cur = cursorDisplay();
+  const displays = screen.getAllDisplays();
+  const targets = settings.allScreens ? displays : [cur];
+  // the screen under the pointer goes last, so it ends up focused
+  targets.sort((a, b) => (a.id === cur.id) - (b.id === cur.id));
+  for (const d of targets) {
+    const w = wins.get(d.id);
+    await whenLoaded(w);
+    w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    w.setAlwaysOnTop(true, 'pop-up-menu');
+    w.setBounds(d.workArea);
+    w.webContents.send('mode', {
+      mode: 'overlay',
+      ...publicState(),
+      // null = this one overlay shows the windows of every screen
+      displayId: settings.allScreens && displays.length > 1 ? d.id : null,
+      display: d.bounds,
+      main: d.id === cur.id,
+      ...(d.id === cur.id ? extra : {}),
+    });
+    if (d.id === cur.id) {
+      w.show();
+      app.focus({ steal: true });
+      w.focus();
+      w.webContents.focus();
+    } else {
+      w.showInactive();
+    }
+  }
+  applyBlur();
+  // macOS sometimes refuses the first request for the keyboard; ask again
+  for (const delay of [250, 700]) {
+    setTimeout(() => {
+      if (mode !== 'overlay' || BrowserWindow.getFocusedWindow()) return;
+      const w = wins.get(cursorDisplay().id);
+      if (!w || !w.isVisible()) return;
+      app.focus({ steal: true });
+      w.focus();
+      w.webContents.focus();
+    }, delay);
+  }
 }
 
 function toggle() {
-  if (!win) return;
   if (mode === 'overlay') hideOverlay();
-  else showOverlay();
+  else if (mode === 'hidden') showOverlay();
 }
 
 // ---------- ipc ----------
 
-ipcMain.handle('list', async () => {
+let listCache = { at: 0, promise: null };
+
+async function buildList() {
   const data = await helper(['list']);
   if (data.error || !data.trusted) return { trusted: !!data.trusted, apps: [], groups: [], error: data.error };
   await loadIcons(data.apps);
-  // drop group members whose windows are gone
+  for (const a of data.apps) {
+    for (const w of a.windows) {
+      w.displayId = screen.getDisplayMatching({ x: w.x, y: w.y, width: Math.max(1, w.w), height: Math.max(1, w.h) }).id;
+    }
+  }
   const alive = new Set(data.apps.flatMap((a) => a.windows.map((w) => w.id)));
   const groups = loadGroups()
     .map((g) => ({ ...g, members: g.members.filter((id) => alive.has(id)) }))
     .filter((g) => g.members.length);
   saveGroups(groups);
   return { trusted: true, apps: data.apps, groups };
+}
+
+// Both screens ask at the same moment; answer them from one helper run.
+ipcMain.handle('list', () => {
+  const now = Date.now();
+  if (!listCache.promise || now - listCache.at > 250) listCache = { at: now, promise: buildList() };
+  return listCache.promise;
 });
 
 ipcMain.handle('act', async (_e, cmd, ids) => {
   if (!['close', 'minimize', 'raise'].includes(cmd) || !Array.isArray(ids) || !ids.length) return { ok: false };
   if (cmd === 'raise') hideOverlay();
+  listCache.promise = null;
   return helper([cmd, ...ids.map(String)]);
 });
 
-// Put the chosen windows side by side in a grid on the screen under the overlay.
-ipcMain.handle('arrange', async (_e, ids) => {
+// Put the chosen windows side by side in a grid on the screen the request came from.
+ipcMain.handle('arrange', async (e, ids) => {
   if (!Array.isArray(ids) || !ids.length) return { ok: false };
-  const d = screen.getDisplayMatching(win.getBounds());
-  const a = d.workArea;
+  const from = BrowserWindow.fromWebContents(e.sender);
+  const a = screen.getDisplayMatching(from.getBounds()).workArea;
   const n = ids.length;
   const cols = Math.ceil(Math.sqrt(n * (a.width / a.height) / 1.4)) || 1;
   const rows = Math.ceil(n / cols);
@@ -240,27 +398,47 @@ ipcMain.handle('arrange', async (_e, ids) => {
     return `${id}:${a.x + gap + c * (cw + gap)}:${a.y + gap + r * (ch + gap)}:${cw}:${ch}`;
   });
   hideOverlay();
+  listCache.promise = null;
   await helper(['frame', ...frames]);
   return helper(['raise', ...ids.map(String)]);
 });
 
-ipcMain.handle('groups:save', (_e, groups) => {
-  if (Array.isArray(groups)) saveGroups(groups);
+ipcMain.handle('groups:save', (e, groups) => {
+  if (!Array.isArray(groups)) return false;
+  saveGroups(groups);
+  listCache.promise = null;
+  broadcast('groups', groups, BrowserWindow.fromWebContents(e.sender));
   return true;
 });
 
 ipcMain.handle('hide', () => hideOverlay());
 
+ipcMain.handle('focus-me', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (mode === 'overlay' && w && !w.isFocused()) w.focus();
+});
+
 // Pictures of the windows. Needs the Screen Recording permission.
-ipcMain.handle('thumbs', async (_e, wids) => {
-  if (process.env.WS_FAKE_NOACCESS) return { access: false, done: [], dir: thumbDir() };
-  if (!Array.isArray(wids) || !wids.length) return { access: true, done: [], dir: thumbDir() };
-  const r = await helper(['thumbs', thumbDir(), '720', ...wids.map((w) => String(parseInt(w, 10)))]);
+// Every screen asks at once; one capture run serves them all.
+let thumbJob = { at: 0, promise: null };
+
+async function captureThumbs() {
+  const listed = listCache.promise ? await listCache.promise : await buildList();
+  const wids = (listed.apps || []).flatMap((a) => a.windows.map((w) => String(w.wid)));
+  if (!wids.length) return { access: true, done: [], dir: thumbDir() };
+  const r = await helper(['thumbs', thumbDir(), '1200', ...wids]);
   return { access: r.access !== false, done: r.done || [], dir: thumbDir() };
+}
+
+ipcMain.handle('thumbs', () => {
+  if (process.env.WS_FAKE_NOACCESS) return { access: false, done: [], dir: thumbDir() };
+  const now = Date.now();
+  if (!thumbJob.promise || now - thumbJob.at > 1500) thumbJob = { at: now, promise: captureThumbs() };
+  return thumbJob.promise;
 });
 
 ipcMain.handle('screen:grant', async () => {
-  hideOverlay();
+  hideNow();
   await helper(['screen', 'prompt']);
   shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
   return true;
@@ -272,6 +450,29 @@ ipcMain.handle('grant', async () => {
   return true;
 });
 
+ipcMain.handle('settings:set', (_e, patch) => {
+  if (!patch || typeof patch !== 'object') return publicState();
+  let hotkeyOk = true;
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'openAtLogin') {
+      app.setLoginItemSettings({ openAtLogin: !!v });
+    } else if (k === 'hotkey') {
+      const before = settings.hotkey;
+      hotkeyOk = registerHotkey(String(v));
+      settings.hotkey = hotkeyOk ? String(v) : before;
+      if (!hotkeyOk) registerHotkey(before);
+    } else if (k in DEFAULTS && typeof v === typeof DEFAULTS[k]) {
+      settings[k] = v;
+    }
+  }
+  saveSettings();
+  if ('gesture' in patch) startGesture();
+  if ('blur' in patch) applyBlur();
+  const state = { ...publicState(), hotkeyOk };
+  broadcast('settings', state);
+  return state;
+});
+
 // ---------- app ----------
 
 function buildTray() {
@@ -281,19 +482,7 @@ function buildTray() {
   const menu = () =>
     Menu.buildFromTemplate([
       { label: `Show windows   ${hotkeyLabel()}`, click: () => showOverlay() },
-      { type: 'separator' },
-      {
-        label: 'Open with four-finger swipe up',
-        type: 'checkbox',
-        checked: settings.gesture,
-        click: (item) => { settings.gesture = item.checked; saveSettings(); startGesture(); },
-      },
-      {
-        label: 'Open at login',
-        type: 'checkbox',
-        checked: app.getLoginItemSettings().openAtLogin,
-        click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
-      },
+      { label: 'Settings…', click: () => showOverlay({ openSettings: true }) },
       { type: 'separator' },
       { label: 'Quit WindowSweep', click: () => { app.isQuitting = true; app.quit(); } },
     ]);
@@ -303,18 +492,28 @@ function buildTray() {
 
 // Dev only: WS_SHOT=/path.png renders the overlay in a hidden window and saves a picture.
 async function devShot() {
-  createWindow();
-  win.setBounds({ x: 0, y: 0, width: 1728, height: 1000 });
-  await new Promise((r) => win.webContents.once('did-finish-load', r));
+  const w = createWindow();
+  wins.set(-1, w);
+  const size = (process.env.WS_SHOT_SIZE || '1728x1000').split('x').map(Number);
+  w.setBounds({ x: 0, y: 0, width: size[0], height: size[1] });
+  await whenLoaded(w);
   mode = 'shot';
-  win.webContents.send('mode', { mode: process.env.WS_SHOT_MODE || 'overlay', hotkey: '⌃⌘W' });
+  if (process.env.WS_SHOT_SETTINGS) Object.assign(settings, JSON.parse(process.env.WS_SHOT_SETTINGS));
+  w.webContents.send('mode', {
+    mode: process.env.WS_SHOT_MODE || 'overlay',
+    ...publicState(),
+    hotkey: '⌃⌘W',
+    displayId: null,
+    display: screen.getPrimaryDisplay().bounds,
+    main: true,
+  });
   await new Promise((r) => setTimeout(r, 3800));
   if (process.env.WS_SHOT_JS) {
-    const out = await win.webContents.executeJavaScript(process.env.WS_SHOT_JS).catch((e) => `ERR ${e}`);
+    const out = await w.webContents.executeJavaScript(process.env.WS_SHOT_JS).catch((e) => `ERR ${e}`);
     console.log('JS>', JSON.stringify(out));
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 700));
   }
-  const img = await win.webContents.capturePage();
+  const img = await w.webContents.capturePage();
   fs.writeFileSync(process.env.WS_SHOT, img.toPNG());
   app.isQuitting = true;
   app.quit();
@@ -322,22 +521,27 @@ async function devShot() {
 
 app.whenReady().then(() => {
   if (app.dock) app.dock.hide();
-  if (process.env.WS_SHOT) return devShot();
   loadSettings();
-  createWindow();
+  if (process.env.WS_SHOT) return devShot();
+  syncWindows();
   buildTray();
+  registerHotkey(settings.hotkey);
   startGesture();
   powerMonitor.on('resume', () => setTimeout(startGesture, 2000));
   powerMonitor.on('unlock-screen', () => setTimeout(startGesture, 2000));
-  HOTKEY = HOTKEYS.find((k) => { try { return globalShortcut.register(k, toggle); } catch { return false; } }) || '';
+  screen.on('display-added', syncWindows);
+  screen.on('display-removed', syncWindows);
+
   if (process.env.WS_DEBUG) {
     setTimeout(() => {
-      console.log('DEBUG', JSON.stringify({ hotkey: HOTKEY, mode, visible: win.isVisible(), focused: win.isFocused(),
-        bounds: win.getBounds(), display: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds }));
-      app.isQuitting = true; app.quit();
+      const state = [...wins].map(([id, w]) => ({ id, visible: w.isVisible(), focused: w.isFocused(), bounds: w.getBounds() }));
+      console.log('DEBUG', JSON.stringify({ hotkey: activeHotkey, mode, blur: !!setBlur, wins: state }));
+      if (process.env.WS_DEBUG_HIDE) hideOverlay();
+      setTimeout(() => { app.isQuitting = true; app.quit(); }, process.env.WS_DEBUG_HIDE ? 900 : 0);
     }, Number(process.env.WS_DEBUG));
   }
-  win.webContents.once('did-finish-load', () => showOverlay());
+
+  showOverlay();
 });
 
 app.on('second-instance', () => showOverlay());

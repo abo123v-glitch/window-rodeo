@@ -9,37 +9,87 @@
 <body>
 
 <div id="overlay" hidden>
-  <header>
-    <input id="search" type="text" placeholder="Type to find a window" spellcheck="false" autocomplete="off">
+  <div id="backdrop"></div>
+  <div id="stage">
+    <header>
+      <input id="search" type="text" placeholder="Type to find a window" spellcheck="false" autocomplete="off">
+
+      <div class="seg" id="sortSeg" title="Order">
+        <button data-sort="app">App</button>
+        <button data-sort="recent">Recent</button>
+        <button data-sort="newest">Newest</button>
+        <button data-sort="name">Name</button>
+      </div>
+
+      <div class="seg" id="viewSeg" title="Display">
+        <button data-view="grid">Grid</button>
+        <button data-view="float">Floating</button>
+        <button data-view="3d">3D</button>
+        <button data-view="list">List</button>
+      </div>
+
+      <div class="spacer"></div>
+      <button id="dups" hidden></button>
+      <button id="thumbsOn" hidden>Turn on window pictures</button>
+      <div id="count"></div>
+      <button id="gear" title="Settings">Settings</button>
+    </header>
+
     <div id="chips"></div>
-    <button id="thumbsOn" hidden>Turn on window pictures</button>
-    <div id="count"></div>
-  </header>
 
-  <main id="scroll">
-    <div id="content"></div>
-    <div id="lasso" hidden></div>
-  </main>
+    <main id="scroll">
+      <div id="content"></div>
+      <div id="lasso" hidden></div>
+    </main>
 
-  <footer>
-    <div id="hint">
-      <span><b>Drag</b> to select many</span>
-      <span><b>Click</b> to pick</span>
-      <span><b>Double-click</b> to go to it</span>
-      <span><b>⌥ click</b> to close at once</span>
-      <span><b>Esc</b> to leave</span>
-      <span><b id="hk"></b> opens this any time</span>
+    <footer>
+      <div id="hint">
+        <span><b>Drag</b> to select many</span>
+        <span><b>Click</b> to pick</span>
+        <span><b>Double-click</b> to go to it</span>
+        <span id="hintSwipe"><b>Swipe a tile sideways</b> to close it</span>
+        <span><b>⌥ click</b> closes too</span>
+        <span><b id="hk"></b> opens this</span>
+      </div>
+      <div id="actions" hidden>
+        <span id="selcount"></span>
+        <button data-act="close" class="primary">Close <kbd>⌫</kbd></button>
+        <button data-act="group">Group <kbd>⌘G</kbd></button>
+        <button data-act="raise">Bring forward <kbd>↩</kbd></button>
+        <button data-act="arrange">Side by side <kbd>⌘T</kbd></button>
+        <button data-act="minimize">Minimize <kbd>⌘M</kbd></button>
+        <button data-act="invert">Invert <kbd>⌘I</kbd></button>
+        <button data-act="clear" class="quiet">Clear <kbd>Esc</kbd></button>
+      </div>
+    </footer>
+  </div>
+
+  <aside id="settings" hidden>
+    <div class="shead">
+      <h2>Settings</h2>
+      <button id="settingsClose" class="quiet">Done</button>
     </div>
-    <div id="actions" hidden>
-      <span id="selcount"></span>
-      <button data-act="close" class="primary">Close <kbd>⌫</kbd></button>
-      <button data-act="group">Group <kbd>⌘G</kbd></button>
-      <button data-act="raise">Bring forward <kbd>↩</kbd></button>
-      <button data-act="arrange">Side by side <kbd>⌘T</kbd></button>
-      <button data-act="minimize">Minimize <kbd>⌘M</kbd></button>
-      <button data-act="clear" class="quiet">Clear <kbd>Esc</kbd></button>
-    </div>
-  </footer>
+
+    <h3>Look</h3>
+    <label class="field"><span>Background darkness</span><output id="o-bgOpacity"></output>
+      <input type="range" id="s-bgOpacity" min="0.15" max="1" step="0.01"></label>
+    <label class="field" id="blurField"><span>Background blur</span><output id="o-blur"></output>
+      <input type="range" id="s-blur" min="0" max="80" step="1"></label>
+    <label class="field"><span>Hover zoom</span><output id="o-hoverZoom"></output>
+      <input type="range" id="s-hoverZoom" min="1" max="2.6" step="0.05"></label>
+    <label class="field"><span>Tile size</span><output id="o-tileSize"></output>
+      <input type="range" id="s-tileSize" min="150" max="420" step="2"></label>
+    <label class="toggle"><span>Open and close animation</span><input type="checkbox" id="s-motion"></label>
+
+    <h3>Opening</h3>
+    <div class="field row2"><span>Keyboard shortcut</span><button id="hotkeyBtn"></button></div>
+    <p id="hotkeyNote" class="note" hidden></p>
+    <label class="toggle"><span>Four-finger swipe up opens it</span><input type="checkbox" id="s-gesture"></label>
+    <label class="toggle"><span>Show on every screen</span><input type="checkbox" id="s-allScreens"></label>
+    <label class="toggle"><span>Start when I log in</span><input type="checkbox" id="s-openAtLogin"></label>
+
+    <p class="note">Changes save by themselves.</p>
+  </aside>
 
   <div id="prompt" hidden>
     <form id="promptForm">
