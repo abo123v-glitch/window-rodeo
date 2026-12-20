@@ -1,48 +1,194 @@
-# Window Rodeo
+<a id="top"></a>
 
-Lasso your Mac windows. See every open window at once, select many, then close, group, minimize or tile them in one move.
+<p align="center">
+  <img src="docs/icon.png" width="200" alt="WindowSweep icon: a drag-select box catching two windows">
+</p>
 
-The app itself is called **WindowSweep**. It lives in the menu bar (▦).
+<h1 align="center">WindowSweep</h1>
 
-## What it does
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white" alt="macOS">
+  <img src="https://img.shields.io/badge/Apple%20silicon-7A45E0?style=for-the-badge" alt="Apple silicon">
+  <img src="https://img.shields.io/badge/Swift-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift">
+  <img src="https://img.shields.io/badge/Electron-2B2E3A?style=for-the-badge&logo=electron&logoColor=9FEAF9" alt="Electron">
+</p>
 
-- Opens over every screen with **⌃⌘W**, the ▦ menu, or a four-finger swipe up.
-- Shows each window as a live thumbnail, per screen.
-- **Drag** to select many windows, **⌫** to close them. **⌥ click** or a two-finger sideways swipe closes one.
-- **Groups**: save a selection under a name and bring those windows back together later.
-- **Views**: Grid, Floating (everything on one screen, no scrolling), 3D deck, List.
-- **Sort**: by app, recently used, newest, name.
-- Type to find a window, Enter to jump to it.
-- Settings panel: background darkness and blur, hover zoom, tile size, shortcut, gesture, screens.
+<p align="center"><b>Seventy windows open. One drag to deal with them.</b></p>
 
-## Requirements
+<p align="center">
+  See every window on your Mac at once, drag a box around the ones you're done with,<br>
+  and close, group, minimize or tile them in a single move.
+</p>
 
-- Apple silicon Mac.
-- Two permissions: **Accessibility** (to list and close windows) and **Screen Recording** (for thumbnails).
-- Built and used on a single Mac so far. It relies on a few private macOS calls (window ids, window capture, blur, raw trackpad touches), so a macOS update can break parts of it.
+<p align="center">
+  <img src="docs/img/hero.jpg" alt="WindowSweep overlay: eight windows caught in a drag-select box, ready to close, group or tile">
+</p>
 
-## Build
+## Table of Contents
+
+1. [About](#about)
+2. [Features](#features)
+3. [What Mission Control can't do](#what-mission-control-cant-do)
+4. [Shortcuts](#shortcuts)
+5. [Install](#install)
+6. [Privacy](#privacy)
+7. [Good to know](#good-to-know)
+8. [How it's built](#how-its-built)
+
+## About
+
+**WindowSweep** is a menu bar app for people who open far too many windows.
+
+Mission Control shows you the mess. Window switchers help you find *one* window. Neither helps when the real job is getting rid of thirty Finder windows, or pulling the five that belong to one project out of the pile.
+
+WindowSweep treats windows the way Finder treats files: select as many as you like, then act on all of them together. It opens over every screen with a shortcut or a four-finger swipe, and gets out of the way as fast as it came.
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## Features
+
+### Drag to select, one key to close
+
+Drag a box across the windows you're finished with and press <kbd>⌫</kbd>. That's the whole workflow. The selection also takes **Bring forward**, **Side by side**, **Minimize** and **Group**.
+
+Closing presses each window's real close button, so an app with unsaved work still asks before it loses anything.
+
+In more of a hurry? Hold <kbd>⌥</kbd> and click, or swipe a tile sideways with two fingers, and that window is gone.
+
+### Every window on one screen
+
+**Floating** view fits every open window on screen at once. No scrolling and no paging, however many there are: they shrink to fit and sit loosely, not in a rigid grid.
+
+<p align="center">
+  <img src="docs/img/float.jpg" alt="Floating view: all 31 windows visible on one screen">
+</p>
+
+### A 3D deck you can flick through
+
+**3D** view lines your windows up into the distance, front one large, the rest trailing behind it. Scroll or use the arrow keys to fly through them.
+
+<p align="center">
+  <img src="docs/img/deck.jpg" alt="3D view: one large window in front, the others receding behind it">
+</p>
+
+Prefer something plainer? There's a **Grid** grouped by app and a compact **List** too. One click switches between all four.
+
+### Groups that remember
+
+Select the windows for one project, name the group, and it stays in the bar at the top. One click brings back exactly those windows, across apps, ready to raise together or tile side by side.
+
+<p align="center">
+  <img src="docs/img/groups.jpg" alt="The Client work group filtered: five windows from four apps, all selected">
+</p>
+
+### Find it by typing
+
+Start typing and the pile shrinks to what matches the window title or app name. Press <kbd>↩</kbd> to jump straight to it.
+
+<p align="center">
+  <img src="docs/img/search.jpg" alt="Typing 'notes' narrows 31 windows down to four">
+</p>
+
+### Opens the way you want, on every screen
+
+- **Four-finger swipe up** on the trackpad, **⌃⌘W**, or the menu bar icon.
+- **One overlay per display**, each showing the windows that live on that screen.
+- **Fades in and out** with the blur, so nothing jumps at you.
+- **Real window pictures** that grow when you point at them, so you can read a window before you pick it.
+- **Sort** by app, most recently used, newest, or name.
+- **Pick duplicates**: select the extra windows that share a title in one click.
+
+### Make it look like yours
+
+A settings panel inside the overlay: background darkness, background blur, how far a window grows on hover, tile size, the shortcut, the gesture, and which screens it opens on. Changes apply live and save themselves.
+
+<p align="center">
+  <img src="docs/img/settings.jpg" alt="Settings panel with sliders for darkness, blur, hover zoom and tile size">
+</p>
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## What Mission Control can't do
+
+| | Mission Control | WindowSweep |
+|---|:---:|:---:|
+| See all open windows | ✅ | ✅ |
+| Close a window from the overview | ❌ | ✅ |
+| Select many windows and act on them together | ❌ | ✅ |
+| Save a set of windows as a named group | ❌ | ✅ |
+| Search windows by typing | ❌ | ✅ |
+| Sort by app, recent, newest or name | ❌ | ✅ |
+| Tile the chosen windows side by side | ❌ | ✅ |
+| Choose how windows are laid out | ❌ | ✅ Grid, Floating, 3D, List |
+| Window titles always visible | ❌ | ✅ |
+| Adjustable blur, darkness and size | ❌ | ✅ |
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## Shortcuts
+
+| Do this | To |
+|---|---|
+| <kbd>⌃</kbd><kbd>⌘</kbd><kbd>W</kbd> or four-finger swipe up | Open or close WindowSweep |
+| Drag | Select every window the box touches |
+| Click | Select or unselect one window |
+| Double-click | Go to that window |
+| <kbd>⌥</kbd> click, or two-finger sideways swipe | Close that window |
+| <kbd>⌥</kbd> drag | Close every window the box touches |
+| <kbd>⌫</kbd> | Close the selection |
+| <kbd>↩</kbd> | Bring the selection forward |
+| <kbd>⌘</kbd><kbd>G</kbd> | Group the selection |
+| <kbd>⌘</kbd><kbd>T</kbd> | Tile the selection side by side |
+| <kbd>⌘</kbd><kbd>M</kbd> | Minimize the selection |
+| <kbd>⌘</kbd><kbd>A</kbd> / <kbd>⌘</kbd><kbd>I</kbd> | Select all / invert the selection |
+| <kbd>⌘</kbd><kbd>,</kbd> | Settings |
+| <kbd>esc</kbd> | Clear, then close |
+
+The shortcut can be changed in Settings.
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## Install
+
+There is no download yet; build it from source. You need an Apple silicon Mac, [Node.js](https://nodejs.org) and Apple's Command Line Tools (`xcode-select --install`).
 
 ```sh
+git clone https://github.com/abo123v-glitch/window-rodeo.git
+cd window-rodeo
 npm install
-npm run build   # compiles the Swift helper, packages the app, installs it in ~/Applications
+npm run build
 ```
 
-`npm start` runs it without packaging.
+`npm run build` compiles the Swift helper, packages the app and installs it in `~/Applications`. On first launch macOS asks for two permissions:
 
-The build signs with a local certificate if one exists at
-`~/Library/Application Support/WindowSweepSigning/ws.keychain-db`, so macOS keeps the app's
-permissions across rebuilds. Without it the build falls back to an ad-hoc signature and the
-permissions have to be granted again after each rebuild.
+- **Accessibility**, to list, close and move windows.
+- **Screen Recording**, for the window pictures. Without it you still get icons and titles.
 
-## Layout
+To run it without packaging: `npm run helper`, then `npm start`.
 
-- `native/winctl.swift` — helper that talks to macOS: list, close, raise, minimize, move, thumbnails, trackpad gesture.
-- `src/main.js` — Electron main process: overlay windows, hotkey, settings, groups.
-- `src/ui/` — the overlay itself.
-- `scripts/build.js` — packaging, signing, install.
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
 
-## Trackpad gesture
+## Privacy
 
-The four-finger swipe up also belongs to Mission Control. To use it here, set Mission Control to Off in
-System Settings > Trackpad > More Gestures.
+Nothing leaves your Mac. WindowSweep has no account, no analytics and no network code. Window pictures are written to a temporary folder on your own disk and replaced each time the overlay opens.
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## Good to know
+
+- **The swipe is shared with Mission Control.** To give four-finger swipe up to WindowSweep, turn Mission Control's gesture off in System Settings > Trackpad > More Gestures.
+- **It leans on private macOS calls** for window ids, window pictures, background blur and raw trackpad touches. That is what makes it possible, and also why a macOS update could break parts of it.
+- **Built and used on one Mac so far.** It is not notarized and is signed only for the Mac that built it, so expect to approve it by hand on another machine.
+- **Rebuilding resets permissions** unless the build finds a local signing certificate at `~/Library/Application Support/WindowSweepSigning/ws.keychain-db`. With one, macOS keeps the permissions across rebuilds.
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>
+
+## How it's built
+
+- `native/winctl.swift`: a small Swift helper that talks to macOS. It lists, closes, raises, minimizes and moves windows, captures their pictures and listens to the trackpad.
+- `src/main.js`: the Electron main process. Overlay windows per display, the shortcut, settings and groups.
+- `src/ui/`: the overlay itself, in plain HTML, CSS and JavaScript.
+- `scripts/build.js`: packaging, signing and install.
+- `docs/`: this page's pictures. The screenshots show made-up demo windows, rendered by `docs/src/make.js` through the app's `WS_DEMO` mode; the backdrop is generated artwork.
+
+<p align="right"><a href="#top">Back to top ⬆️</a></p>

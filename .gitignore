@@ -2,3 +2,4 @@ node_modules/
 dist/
 native/winctl
 .DS_Store
+docs/src/art/wallpaper.png

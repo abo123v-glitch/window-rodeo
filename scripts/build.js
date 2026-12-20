@@ -19,7 +19,7 @@ const root = path.join(__dirname, '..');
     overwrite: true,
     asar: { unpack: '**/*.node' },
     prune: true,
-    ignore: [/^\/native/, /^\/scripts/, /^\/dist/, /^\/\.git/, /node_modules\/koffi\/(vendor|doc)/],
+    ignore: [/^\/native/, /^\/scripts/, /^\/dist/, /^\/docs/, /^\/\.git/, /node_modules\/koffi\/(vendor|doc)/],
     extraResource: [path.join(root, 'native', 'winctl')],
     extendInfo: { LSUIElement: true },
     osxSign: false,

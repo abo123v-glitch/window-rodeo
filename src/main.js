@@ -36,6 +36,13 @@ const iconCache = new Map();
 const thumbDir = () => path.join(app.getPath('temp'), 'windowsweep-thumbs');
 
 const DEV_RUN = !!(process.env.WS_SHOT || process.env.WS_DEBUG);
+
+// Dev only: WS_DEMO=<folder> shows made-up windows from <folder>/demo.json with
+// pictures from <folder>/thumbs, for README screenshots. It never touches real
+// windows, and keeps its settings and groups in its own throwaway folder.
+const DEMO = DEV_RUN && process.env.WS_DEMO ? path.resolve(process.env.WS_DEMO) : '';
+if (DEMO) app.setPath('userData', path.join(DEMO, 'userdata'));
+const demoData = () => JSON.parse(fs.readFileSync(path.join(DEMO, 'demo.json'), 'utf8'));
 if (!DEV_RUN && !app.requestSingleInstanceLock()) app.quit();
 
 // ---------- helper ----------
@@ -397,6 +404,11 @@ function toggle() {
 let listCache = { at: 0, promise: null };
 
 async function buildList() {
+  if (DEMO) {
+    const d = demoData();
+    await loadIcons(d.apps);
+    return { trusted: true, apps: d.apps, groups: d.groups || [] };
+  }
   const data = await helper(['list']);
   if (data.error || !data.trusted) return { trusted: !!data.trusted, apps: [], groups: [], error: data.error };
   await loadIcons(data.apps);
@@ -422,6 +434,7 @@ ipcMain.handle('list', () => {
 
 ipcMain.handle('act', async (_e, cmd, ids) => {
   if (!['close', 'minimize', 'raise'].includes(cmd) || !Array.isArray(ids) || !ids.length) return { ok: false };
+  if (DEMO) return { ok: false };
   if (cmd === 'raise') hideOverlay();
   listCache.promise = null;
   return helper([cmd, ...ids.map(String)]);
@@ -429,7 +442,7 @@ ipcMain.handle('act', async (_e, cmd, ids) => {
 
 // Put the chosen windows side by side in a grid on the screen the request came from.
 ipcMain.handle('arrange', async (e, ids) => {
-  if (!Array.isArray(ids) || !ids.length) return { ok: false };
+  if (DEMO || !Array.isArray(ids) || !ids.length) return { ok: false };
   const from = BrowserWindow.fromWebContents(e.sender);
   const a = screen.getDisplayMatching(from.getBounds()).workArea;
   const n = ids.length;
@@ -476,6 +489,10 @@ async function captureThumbs() {
 }
 
 ipcMain.handle('thumbs', () => {
+  if (DEMO) {
+    const dir = path.join(DEMO, 'thumbs');
+    return { access: true, dir, done: demoData().apps.flatMap((x) => x.windows.map((w) => w.wid)) };
+  }
   if (process.env.WS_FAKE_NOACCESS) return { access: false, done: [], dir: thumbDir() };
   const now = Date.now();
   if (!thumbJob.promise || now - thumbJob.at > 1500) thumbJob = { at: now, promise: captureThumbs() };
