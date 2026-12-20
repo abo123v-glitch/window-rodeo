@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, shell, nativeImage, powerMonitor } = require('electron');
 const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -78,6 +78,14 @@ function startGesture() {
       }
     });
     gestureProc.on('error', () => {});
+    const mine = gestureProc;
+    mine.on('exit', () => {
+      // came back from a crash or a trackpad reconnect: start listening again
+      if (gestureProc === mine && settings.gesture && !app.isQuitting) {
+        gestureProc = null;
+        setTimeout(startGesture, 3000);
+      }
+    });
   } catch {}
 }
 
@@ -245,6 +253,7 @@ ipcMain.handle('hide', () => hideOverlay());
 
 // Pictures of the windows. Needs the Screen Recording permission.
 ipcMain.handle('thumbs', async (_e, wids) => {
+  if (process.env.WS_FAKE_NOACCESS) return { access: false, done: [], dir: thumbDir() };
   if (!Array.isArray(wids) || !wids.length) return { access: true, done: [], dir: thumbDir() };
   const r = await helper(['thumbs', thumbDir(), '720', ...wids.map((w) => String(parseInt(w, 10)))]);
   return { access: r.access !== false, done: r.done || [], dir: thumbDir() };
@@ -318,6 +327,8 @@ app.whenReady().then(() => {
   createWindow();
   buildTray();
   startGesture();
+  powerMonitor.on('resume', () => setTimeout(startGesture, 2000));
+  powerMonitor.on('unlock-screen', () => setTimeout(startGesture, 2000));
   HOTKEY = HOTKEYS.find((k) => { try { return globalShortcut.register(k, toggle); } catch { return false; } }) || '';
   if (process.env.WS_DEBUG) {
     setTimeout(() => {
