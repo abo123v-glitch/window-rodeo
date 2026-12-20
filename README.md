@@ -160,7 +160,20 @@ The shortcut can be changed in Settings.
 
 ## Install
 
-There is no download yet; build it from source. You need an Apple silicon Mac, [Node.js](https://nodejs.org) and Apple's Command Line Tools (`xcode-select --install`).
+**[Download WindowSweep.zip](https://github.com/abo123v-glitch/window-rodeo/releases/latest/download/WindowSweep.zip)** (Apple silicon Macs), or pick a version from the [Releases page](https://github.com/abo123v-glitch/window-rodeo/releases).
+
+1. Unzip it and drag **WindowSweep** into your Applications folder.
+2. Open it. macOS will block it, because the app is not notarized by Apple.
+3. Go to **System Settings > Privacy & Security**, scroll down, and press **Open Anyway**. You only do this once.
+4. Grant the two permissions it asks for:
+   - **Accessibility**, to list, close and move windows.
+   - **Screen Recording**, for the window pictures. Without it you still get icons and titles.
+
+It then lives in the menu bar (▦). Open it with <kbd>⌃</kbd><kbd>⌘</kbd><kbd>W</kbd>.
+
+### Build it yourself
+
+You need [Node.js](https://nodejs.org) and Apple's Command Line Tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/abo123v-glitch/window-rodeo.git
@@ -169,12 +182,7 @@ npm install
 npm run build
 ```
 
-`npm run build` compiles the Swift helper, packages the app and installs it in `~/Applications`. On first launch macOS asks for two permissions:
-
-- **Accessibility**, to list, close and move windows.
-- **Screen Recording**, for the window pictures. Without it you still get icons and titles.
-
-To run it without packaging: `npm run helper`, then `npm start`.
+`npm run build` compiles the Swift helper, packages the app and installs it in `~/Applications`. To run it without packaging: `npm run helper`, then `npm start`.
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>
 
@@ -188,7 +196,7 @@ Nothing leaves your Mac. WindowSweep has no account, no analytics and no network
 
 - **The swipe is shared with Mission Control.** To give four-finger swipe up to WindowSweep, turn Mission Control's gesture off in System Settings > Trackpad > More Gestures.
 - **It leans on private macOS calls** for window ids, window pictures, background blur and raw trackpad touches. That is what makes it possible, and also why a macOS update could break parts of it.
-- **Built and used on one Mac so far.** It is not notarized and is signed only for the Mac that built it, so expect to approve it by hand on another machine.
+- **Built and used on one Mac so far.** It is not notarized, which is why the first launch needs the Open Anyway step above.
 - **Rebuilding resets permissions** unless the build finds a local signing certificate at `~/Library/Application Support/WindowSweepSigning/ws.keychain-db`. With one, macOS keeps the permissions across rebuilds.
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>
