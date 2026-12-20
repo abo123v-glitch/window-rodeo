@@ -3,7 +3,11 @@ const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
-const HOTKEY = 'Control+Alt+Space';
+// First one that macOS lets us take. No Option key: Option-click closes windows.
+const HOTKEYS = ['Control+Command+W', 'Control+Shift+Space', 'F13'];
+let HOTKEY = '';
+const hotkeyLabel = () =>
+  HOTKEY.replace('Control', '⌃').replace('Command', '⌘').replace('Shift', '⇧').replace('Space', 'Space').replace(/\+/g, '');
 const HELPER = app.isPackaged
   ? path.join(process.resourcesPath, 'winctl')
   : path.join(__dirname, '..', 'native', 'winctl');
@@ -111,8 +115,9 @@ function showSetup() {
     width: w,
     height: h,
   });
-  win.webContents.send('mode', { mode: 'setup', hotkey: HOTKEY });
+  win.webContents.send('mode', { mode: 'setup', hotkey: hotkeyLabel() });
   win.show();
+  app.focus({ steal: true });
   win.focus();
   clearInterval(trustTimer);
   trustTimer = setInterval(async () => {
@@ -131,9 +136,10 @@ async function showOverlay() {
   const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   win.setAlwaysOnTop(true, 'pop-up-menu');
-  win.setBounds(d.bounds);
-  win.webContents.send('mode', { mode: 'overlay', hotkey: HOTKEY });
+  win.setBounds(d.workArea);
+  win.webContents.send('mode', { mode: 'overlay', hotkey: hotkeyLabel() });
   win.show();
+  app.focus({ steal: true });
   win.focus();
   win.webContents.focus();
 }
@@ -206,7 +212,7 @@ function buildTray() {
   tray.setToolTip('WindowSweep');
   const menu = () =>
     Menu.buildFromTemplate([
-      { label: 'Show windows', accelerator: HOTKEY, click: () => showOverlay() },
+      { label: `Show windows   ${hotkeyLabel()}`, click: () => showOverlay() },
       { type: 'separator' },
       {
         label: 'Open at login',
@@ -227,7 +233,7 @@ async function devShot() {
   win.setBounds({ x: 0, y: 0, width: 1728, height: 1000 });
   await new Promise((r) => win.webContents.once('did-finish-load', r));
   mode = 'shot';
-  win.webContents.send('mode', { mode: process.env.WS_SHOT_MODE || 'overlay', hotkey: HOTKEY });
+  win.webContents.send('mode', { mode: process.env.WS_SHOT_MODE || 'overlay', hotkey: '⌃⌘W' });
   await new Promise((r) => setTimeout(r, 1800));
   if (process.env.WS_SHOT_JS) {
     const out = await win.webContents.executeJavaScript(process.env.WS_SHOT_JS).catch((e) => `ERR ${e}`);
@@ -245,7 +251,14 @@ app.whenReady().then(() => {
   if (process.env.WS_SHOT) return devShot();
   createWindow();
   buildTray();
-  globalShortcut.register(HOTKEY, toggle);
+  HOTKEY = HOTKEYS.find((k) => { try { return globalShortcut.register(k, toggle); } catch { return false; } }) || '';
+  if (process.env.WS_DEBUG) {
+    setTimeout(() => {
+      console.log('DEBUG', JSON.stringify({ hotkey: HOTKEY, mode, visible: win.isVisible(), focused: win.isFocused(),
+        bounds: win.getBounds(), display: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds }));
+      app.isQuitting = true; app.quit();
+    }, Number(process.env.WS_DEBUG));
+  }
   win.webContents.once('did-finish-load', () => showOverlay());
 });
 

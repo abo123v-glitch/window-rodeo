@@ -26,6 +26,7 @@ const state = {
 };
 
 let refreshTimers = [];
+let askTimer = 0;
 
 // ---------- data ----------
 
@@ -213,6 +214,15 @@ async function closeIds(ids) {
   paintSelection();
   await window.ws.act('close', ids);
   refreshSoon();
+  // A window that is still there is asking something (save changes?).
+  // Step aside and bring it forward so the question can be answered.
+  clearTimeout(askTimer);
+  askTimer = setTimeout(async () => {
+    await refresh();
+    const alive = new Set(allWindows().map((w) => w.id));
+    const waiting = ids.filter((id) => alive.has(id));
+    if (waiting.length && !overlay.hidden) window.ws.act('raise', waiting);
+  }, 1800);
 }
 
 async function run(act) {
@@ -464,7 +474,9 @@ window.addEventListener('keydown', (e) => {
 
 // ---------- modes ----------
 
-window.ws.onMode(({ mode }) => {
+window.ws.onMode(({ mode, hotkey }) => {
+  $('#hk').textContent = hotkey || 'The ▦ in the menu bar';
+  $('#hk2').textContent = hotkey || 'the ▦ in the menu bar';
   if (mode === 'setup') {
     overlay.hidden = true;
     setup.hidden = false;
