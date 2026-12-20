@@ -124,11 +124,33 @@ try {
   if (process.env.WS_DEBUG) console.log('BLURERR', String(e && e.message).slice(0, 300));
 }
 
-function applyBlur() {
+let blurNow = 0;
+let blurTimer = null;
+
+function setAllBlur(radius) {
+  blurNow = radius;
   if (!setBlur) return;
   for (const w of wins.values()) {
-    try { setBlur(w, settings.blur); } catch {}
+    try { if (!w.isDestroyed()) setBlur(w, radius); } catch {}
   }
+}
+
+// Fade the blur in or out together with the overlay, so nothing snaps.
+function rampBlur(to, ms) {
+  clearInterval(blurTimer);
+  if (!setBlur) return;
+  if (!settings.motion || ms <= 0) return setAllBlur(to);
+  const from = blurNow, start = Date.now();
+  blurTimer = setInterval(() => {
+    const t = Math.min(1, (Date.now() - start) / ms);
+    setAllBlur(from + (to - from) * t);
+    if (t >= 1) clearInterval(blurTimer);
+  }, 16);
+}
+
+function applyBlur() {
+  clearInterval(blurTimer);
+  setAllBlur(settings.blur);
 }
 
 // ---------- trackpad: four fingers up opens, four fingers down leaves ----------
@@ -145,7 +167,8 @@ function startGesture() {
       buf = lines.pop();
       for (const line of lines) {
         if (line === 'up' && mode === 'hidden') showOverlay();
-        else if (line === 'down' && mode === 'overlay') hideOverlay();
+        else if (line === 'down' && mode === 'overlay') hideOverlay(true);
+        else if (line === 'lift' && liftWaiter) liftWaiter();
       }
     });
     gestureProc.on('error', () => {});
@@ -248,16 +271,37 @@ function cursorDisplay() {
 function hideNow() {
   clearInterval(trustTimer);
   for (const w of wins.values()) if (!w.isDestroyed()) w.hide();
+  clearInterval(blurTimer);
+  blurNow = 0;
   mode = 'hidden';
   if (!process.env.WS_KEEP_OPEN) app.hide(); // hand focus back to the app that was in front
 }
 
-function hideOverlay() {
+let liftWaiter = null;
+
+// byGesture: fingers are still on the trackpad, so stay (invisible) until they lift,
+// otherwise their leftover movement scrolls the app behind.
+function hideOverlay(byGesture) {
   if (mode === 'hidden' || mode === 'leaving') return;
-  if (mode === 'setup' || !settings.motion) return hideNow();
+  if (mode === 'setup') return hideNow();
   mode = 'leaving';
+  const fade = settings.motion ? LEAVE_MS : 0;
   broadcast('leave');
-  setTimeout(hideNow, LEAVE_MS + LINGER_MS);
+  rampBlur(0, fade);
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    liftWaiter = null;
+    hideNow();
+  };
+  if (byGesture === true) {
+    const earliest = Date.now() + fade + 120;
+    liftWaiter = () => setTimeout(finish, Math.max(0, earliest - Date.now()) + 120);
+    setTimeout(finish, fade + 1100); // never wait longer than this
+  } else {
+    setTimeout(finish, fade + (settings.motion ? LINGER_MS : 0));
+  }
 }
 
 async function showSetup() {
@@ -328,7 +372,8 @@ async function showOverlay(extra = {}) {
       w.showInactive();
     }
   }
-  applyBlur();
+  setAllBlur(0);
+  rampBlur(settings.blur, 260);
   // macOS sometimes refuses the first request for the keyboard; ask again
   for (const delay of [250, 700]) {
     setTimeout(() => {
@@ -411,7 +456,7 @@ ipcMain.handle('groups:save', (e, groups) => {
   return true;
 });
 
-ipcMain.handle('hide', () => hideOverlay());
+ipcMain.handle('hide', () => { hideOverlay(); });
 
 ipcMain.handle('focus-me', (e) => {
   const w = BrowserWindow.fromWebContents(e.sender);
@@ -467,7 +512,7 @@ ipcMain.handle('settings:set', (_e, patch) => {
   }
   saveSettings();
   if ('gesture' in patch) startGesture();
-  if ('blur' in patch) applyBlur();
+  if ('blur' in patch && mode === 'overlay') applyBlur();
   const state = { ...publicState(), hotkeyOk };
   broadcast('settings', state);
   return state;
@@ -537,11 +582,20 @@ app.whenReady().then(() => {
       const state = [...wins].map(([id, w]) => ({ id, visible: w.isVisible(), focused: w.isFocused(), bounds: w.getBounds() }));
       console.log('DEBUG', JSON.stringify({ hotkey: activeHotkey, mode, blur: !!setBlur, wins: state }));
       if (process.env.WS_DEBUG_HIDE) hideOverlay();
-      setTimeout(() => { app.isQuitting = true; app.quit(); }, process.env.WS_DEBUG_HIDE ? 900 : 0);
+      if (process.env.WS_DEBUG_REOPEN) {
+        // the everyday path: close, then open again
+        setTimeout(() => showOverlay(), 1300);
+        setTimeout(() => {
+          const f = [...wins].map(([id, w]) => `${id}:${w.isVisible() ? 'vis' : 'hid'}:${w.isFocused() ? 'FOCUS' : 'nofocus'}`);
+          console.log('REOPEN', mode, f.join(' '));
+        }, 2700);
+      }
+      setTimeout(() => { app.isQuitting = true; app.quit(); }, process.env.WS_DEBUG_REOPEN ? 3200 : process.env.WS_DEBUG_HIDE ? 900 : 0);
     }, Number(process.env.WS_DEBUG));
   }
 
-  showOverlay();
+  // Started by macOS at login: stay quiet in the menu bar until asked.
+  if (!app.getLoginItemSettings().wasOpenedAtLogin) showOverlay();
 });
 
 app.on('second-instance', () => showOverlay());

@@ -362,10 +362,15 @@ typealias MTStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
 nonisolated(unsafe) var gTracking = false
 nonisolated(unsafe) var gFired = false
 nonisolated(unsafe) var gX0 = 0.0, gY0 = 0.0, gT0 = 0.0, gLastFire = 0.0
+nonisolated(unsafe) var gAwaitLift = false
 
 // One touch record is 96 bytes: state at +20, normalized x at +32, y at +36 (0 = bottom, 1 = top).
 let touchFrame: MTFrameCallback = { _, touches, count, time, _ in
-    guard let touches, count > 0 else { gTracking = false; return 0 }
+    guard let touches, count > 0 else {
+        gTracking = false
+        if gAwaitLift { gAwaitLift = false; print("lift"); fflush(stdout) }
+        return 0
+    }
     var n = 0, sx = 0.0, sy = 0.0
     for i in 0..<Int(count) {
         let t = touches + i * 96
@@ -381,7 +386,7 @@ let touchFrame: MTFrameCallback = { _, touches, count, time, _ in
     if gFired { return 0 }
     let dx = x - gX0, dy = y - gY0
     if abs(dy) > 0.09, abs(dy) > abs(dx) * 1.5, time - gLastFire > 0.7 {
-        gFired = true; gLastFire = time
+        gFired = true; gLastFire = time; gAwaitLift = true
         print(dy > 0 ? "up" : "down"); fflush(stdout)
     } else if time - gT0 > 0.5 {
         gX0 = x; gY0 = y; gT0 = time // slow drift: restart the measurement
