@@ -55,6 +55,16 @@ Closing presses each window's real close button, so an app with unsaved work sti
 
 In more of a hurry? Hold <kbd>⌥</kbd> and click, or swipe a tile sideways with two fingers, and that window is gone.
 
+### THE BUTTON YOU ALWAYS WANTED
+
+Mission Control shows you a window you don't need and gives you no way to get rid of it. WindowSweep puts a close button on every single one.
+
+Point at a window and it grows so you can read it, with a red **×** in its corner. One click and that window is closed, without ever switching to it.
+
+<p align="center">
+  <img src="docs/img/close.jpg" alt="Pointing at a window: it grows, and a red close button appears in its corner">
+</p>
+
 ### Every window on one screen
 
 **Floating** view fits every open window on screen at once. No scrolling and no paging, however many there are: they shrink to fit and sit loosely, not in a rigid grid.
@@ -113,7 +123,7 @@ A settings panel inside the overlay: background darkness, background blur, how f
 | | Mission Control | WindowSweep |
 |---|:---:|:---:|
 | See all open windows | ✅ | ✅ |
-| Close a window from the overview | ❌ | ✅ |
+| A close button on every window in the overview | ❌ | ✅ |
 | Select many windows and act on them together | ❌ | ✅ |
 | Save a set of windows as a named group | ❌ | ✅ |
 | Search windows by typing | ❌ | ✅ |
