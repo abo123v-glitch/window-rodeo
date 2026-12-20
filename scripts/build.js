@@ -25,7 +25,20 @@ const root = path.join(__dirname, '..');
     osxSign: false,
   });
   const built = path.join(out, 'WindowSweep.app');
-  execFileSync('codesign', ['--force', '--deep', '--sign', '-', built], { stdio: 'inherit' });
+  // Sign with the private local certificate when it exists, so macOS keeps the
+  // app's permissions across rebuilds. Otherwise fall back to an ad-hoc signature.
+  const kc = path.join(os.homedir(), 'Library', 'Application Support', 'WindowSweepSigning', 'ws.keychain-db');
+  let signed = false;
+  if (fs.existsSync(kc)) {
+    try {
+      execFileSync('security', ['unlock-keychain', '-p', 'ws', kc]);
+      execFileSync('codesign', ['--force', '--deep', '--keychain', kc, '--sign', 'WindowSweep Local Signing', built], { stdio: 'inherit' });
+      signed = true;
+    } catch (e) {
+      console.log('Local certificate signing failed, using ad-hoc.');
+    }
+  }
+  if (!signed) execFileSync('codesign', ['--force', '--deep', '--sign', '-', built], { stdio: 'inherit' });
 
   const dest = path.join(os.homedir(), 'Applications', 'WindowSweep.app');
   fs.mkdirSync(path.dirname(dest), { recursive: true });

@@ -12,6 +12,7 @@
 
 import AppKit
 import ApplicationServices
+import ImageIO
 
 @_silgen_name("_AXUIElementGetWindow") @discardableResult
 func _AXUIElementGetWindow(_ el: AXUIElement, _ wid: inout CGWindowID) -> AXError
@@ -301,6 +302,114 @@ func cmdIcons(_ paths: [String]) {
     emit(out)
 }
 
+// MARK: - Thumbnails (needs Screen Recording permission)
+
+typealias CGSConnFn = @convention(c) () -> Int32
+typealias CGSCaptureFn = @convention(c) (Int32, UnsafeMutablePointer<UInt32>, UInt32, UInt32) -> Unmanaged<CFArray>?
+
+func cmdScreen(prompt: Bool) {
+    var ok = CGPreflightScreenCaptureAccess()
+    if !ok && prompt { ok = CGRequestScreenCaptureAccess() }
+    emit(["access": ok])
+}
+
+/// thumbs <dir> <maxWidth> wid ...  — writes <dir>/<wid>.jpg for every window it can capture.
+func cmdThumbs(_ args: [String]) {
+    guard args.count >= 2, let maxW = Double(args[1]) else { emit(["error": "usage"]); return }
+    guard CGPreflightScreenCaptureAccess() else { emit(["access": false, "done": []]); return }
+    let dir = args[0]
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let wids = args.dropFirst(2).compactMap { UInt32($0) }
+    guard let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
+          let connSym = dlsym(sky, "CGSMainConnectionID"),
+          let capSym = dlsym(sky, "CGSHWCaptureWindowList") else { emit(["access": true, "done": []]); return }
+    let conn = unsafeBitCast(connSym, to: CGSConnFn.self)()
+    let capture = unsafeBitCast(capSym, to: CGSCaptureFn.self)
+    let options: UInt32 = (1 << 11) | (1 << 9) // ignore clip shape, normal (1x) resolution
+
+    var done = [Int]()
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: wids.count) { i in
+        var wid = wids[i]
+        guard let arr = capture(conn, &wid, 1, options)?.takeRetainedValue() as? [CGImage],
+              let img = arr.first, img.width > 8, img.height > 8 else { return }
+        let scale = min(1.0, maxW / Double(img.width))
+        let w = max(1, Int(Double(img.width) * scale)), h = max(1, Int(Double(img.height) * scale))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+        ctx.interpolationQuality = .high
+        ctx.setFillColor(CGColor(red: 0.15, green: 0.145, blue: 0.14, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let small = ctx.makeImage() else { return }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("\(wid).jpg") as CFURL
+        guard let dest = CGImageDestinationCreateWithURL(url, "public.jpeg" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, small, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+        if CGImageDestinationFinalize(dest) { lock.lock(); done.append(Int(wid)); lock.unlock() }
+    }
+    emit(["access": true, "done": done])
+}
+
+// MARK: - Trackpad gesture (four fingers up / down)
+
+typealias MTCreateListFn = @convention(c) () -> Unmanaged<CFArray>?
+typealias MTFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
+typealias MTRegisterFn = @convention(c) (UnsafeMutableRawPointer, MTFrameCallback) -> Void
+typealias MTStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
+
+nonisolated(unsafe) var gTracking = false
+nonisolated(unsafe) var gFired = false
+nonisolated(unsafe) var gX0 = 0.0, gY0 = 0.0, gT0 = 0.0, gLastFire = 0.0
+
+// One touch record is 96 bytes: state at +20, normalized x at +32, y at +36 (0 = bottom, 1 = top).
+let touchFrame: MTFrameCallback = { _, touches, count, time, _ in
+    guard let touches, count > 0 else { gTracking = false; return 0 }
+    var n = 0, sx = 0.0, sy = 0.0
+    for i in 0..<Int(count) {
+        let t = touches + i * 96
+        let state = t.load(fromByteOffset: 20, as: UInt32.self)
+        guard state == 3 || state == 4 else { continue }
+        sx += Double(t.load(fromByteOffset: 32, as: Float.self))
+        sy += Double(t.load(fromByteOffset: 36, as: Float.self))
+        n += 1
+    }
+    guard n == 4 else { gTracking = false; return 0 }
+    let x = sx / 4, y = sy / 4
+    if !gTracking { gTracking = true; gFired = false; gX0 = x; gY0 = y; gT0 = time; return 0 }
+    if gFired { return 0 }
+    let dx = x - gX0, dy = y - gY0
+    if abs(dy) > 0.09, abs(dy) > abs(dx) * 1.5, time - gLastFire > 0.7 {
+        gFired = true; gLastFire = time
+        print(dy > 0 ? "up" : "down"); fflush(stdout)
+    } else if time - gT0 > 0.5 {
+        gX0 = x; gY0 = y; gT0 = time // slow drift: restart the measurement
+    }
+    return 0
+}
+
+func cmdGesture() {
+    guard let mt = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+          let listSym = dlsym(mt, "MTDeviceCreateList"),
+          let regSym = dlsym(mt, "MTRegisterContactFrameCallback"),
+          let startSym = dlsym(mt, "MTDeviceStart") else { print("unsupported"); return }
+    let devices = (unsafeBitCast(listSym, to: MTCreateListFn.self)()?.takeRetainedValue() as [AnyObject]?) ?? []
+    let register = unsafeBitCast(regSym, to: MTRegisterFn.self)
+    let start = unsafeBitCast(startSym, to: MTStartFn.self)
+    for d in devices {
+        let ref = Unmanaged.passUnretained(d).toOpaque()
+        register(ref, touchFrame)
+        start(ref, 0)
+    }
+    print("ready \(devices.count)"); fflush(stdout)
+    // Quit when the app that started us goes away.
+    Thread.detachNewThread {
+        while FileHandle.standardInput.availableData.count > 0 {}
+        exit(0)
+    }
+    CFRunLoopRun()
+}
+
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -318,6 +427,12 @@ case "list":
     cmdList()
 case "icons":
     cmdIcons(rest)
+case "screen":
+    cmdScreen(prompt: rest.first == "prompt")
+case "thumbs":
+    cmdThumbs(rest)
+case "gesture":
+    cmdGesture()
 case "close", "raise", "minimize", "frame":
     guard AXIsProcessTrusted() else { emit(["ok": false, "trusted": false]); exit(1) }
     let targets = parseTargets(rest)

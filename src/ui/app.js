@@ -111,16 +111,28 @@ function render() {
     for (const w of wins) {
       const tile = el('div', 'tile');
       tile.dataset.id = w.id;
+      tile.dataset.wid = w.wid;
       const g = groupOf(w.id);
+
+      const thumb = el('div', 'thumb');
+      const shot = el('img', 'shot');
+      shot.hidden = true;
+      shot.addEventListener('error', () => { shot.hidden = true; big.hidden = false; });
+      const big = el('img', 'bigicon');
+      if (app.icon) big.src = app.icon;
+      thumb.append(shot, big);
+      tile.append(thumb);
+
+      const cap = el('div', 'cap');
       if (g) {
         const dot = el('span', 'gdot');
         dot.style.background = g.color;
-        tile.append(dot);
+        cap.append(dot);
       }
       if (app.icon) {
-        const img = el('img');
+        const img = el('img', 'icon');
         img.src = app.icon;
-        tile.append(img);
+        cap.append(img);
       }
       const text = el('div', 'text');
       text.append(el('div', 'title', w.title || `${app.name} window`));
@@ -131,7 +143,8 @@ function render() {
       if (g) bits.push(g.name);
       if (w.path) bits.push(shortPath(w.path));
       if (bits.length) text.append(el('div', 'sub', bits.join(' · ')));
-      tile.append(text);
+      cap.append(text);
+      tile.append(cap);
       const x = el('button', 'close', '×');
       x.title = 'Close this window';
       x.addEventListener('click', (e) => {
@@ -157,6 +170,7 @@ function render() {
   countEl.textContent = shown === total ? `${total} windows` : `${shown} of ${total} windows`;
   renderChips();
   paintSelection();
+  paintThumbs();
 }
 
 function renderChips() {
@@ -204,6 +218,42 @@ function selectedIds() {
   const rest = [...state.sel].filter((id) => !visible.includes(id));
   return [...visible, ...rest];
 }
+
+// ---------- window pictures ----------
+
+const thumbs = { dir: '', stamp: 0, have: new Set(), access: true, busy: false };
+
+function paintThumbs() {
+  $('#thumbsOn').hidden = thumbs.access;
+  if (!thumbs.dir) return;
+  for (const t of content.querySelectorAll('.tile')) {
+    if (!thumbs.have.has(Number(t.dataset.wid))) continue;
+    const shot = t.querySelector('.shot');
+    const src = `file://${encodeURI(thumbs.dir)}/${t.dataset.wid}.jpg?t=${thumbs.stamp}`;
+    if (shot.dataset.src === src) continue;
+    shot.dataset.src = src;
+    shot.src = src;
+    shot.hidden = false;
+    t.querySelector('.bigicon').hidden = true;
+  }
+}
+
+async function loadThumbs() {
+  if (thumbs.busy) return;
+  thumbs.busy = true;
+  try {
+    const r = await window.ws.thumbs(allWindows().map((w) => w.wid));
+    thumbs.access = r.access;
+    thumbs.dir = r.dir;
+    thumbs.have = new Set(r.done);
+    thumbs.stamp = Date.now();
+  } finally {
+    thumbs.busy = false;
+  }
+  paintThumbs();
+}
+
+$('#thumbsOn').addEventListener('click', () => window.ws.grantScreen());
 
 // ---------- actions ----------
 
@@ -361,6 +411,7 @@ window.addEventListener('mousemove', (e) => {
     drag.moved = true;
     drag.rects = tileRects();
     lassoEl.hidden = false;
+    document.body.classList.add('dragging');
     drag.raf = requestAnimationFrame(autoScroll);
   }
   updateLasso();
@@ -372,6 +423,7 @@ window.addEventListener('mouseup', (e) => {
   drag = null;
   cancelAnimationFrame(d.raf);
   lassoEl.hidden = true;
+  document.body.classList.remove('dragging');
   if (d.moved) {
     // Option held while dragging: close everything the lasso touched.
     if (d.alt || e.altKey) {
@@ -492,7 +544,7 @@ window.ws.onMode(({ mode, hotkey }) => {
   scroll.scrollTop = 0;
   setAlt(false);
   search.focus();
-  refresh();
+  refresh().then(loadThumbs);
 });
 
 $('#grant').addEventListener('click', () => window.ws.grant());

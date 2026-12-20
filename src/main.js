@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, shell, nativeImage } = require('electron');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
@@ -16,9 +16,12 @@ let win = null;
 let tray = null;
 let mode = 'hidden'; // hidden | overlay | setup
 let trustTimer = null;
+let gestureProc = null;
+const thumbDir = () => path.join(app.getPath('temp'), 'windowsweep-thumbs');
 const iconCache = new Map();
 
-if (!app.requestSingleInstanceLock()) app.quit();
+const DEV_RUN = !!(process.env.WS_SHOT || process.env.WS_DEBUG);
+if (!DEV_RUN && !app.requestSingleInstanceLock()) app.quit();
 
 // ---------- helper ----------
 
@@ -41,6 +44,48 @@ async function loadIcons(apps) {
     for (const p of missing) iconCache.set(p, (got && got[p]) || '');
   }
   for (const a of apps) a.icon = iconCache.get(a.bundlePath) || '';
+}
+
+// ---------- settings ----------
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+let settings = { gesture: true };
+function loadSettings() {
+  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch {}
+}
+function saveSettings() {
+  try {
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+  } catch {}
+}
+
+// ---------- trackpad: four fingers up opens, four fingers down leaves ----------
+
+function startGesture() {
+  stopGesture();
+  if (!settings.gesture) return;
+  try {
+    gestureProc = spawn(HELPER, ['gesture'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    let buf = '';
+    gestureProc.stdout.on('data', (d) => {
+      buf += d.toString();
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (line === 'up' && mode === 'hidden') showOverlay();
+        else if (line === 'down' && mode === 'overlay') hideOverlay();
+      }
+    });
+    gestureProc.on('error', () => {});
+  } catch {}
+}
+
+function stopGesture() {
+  if (gestureProc) {
+    try { gestureProc.kill(); } catch {}
+    gestureProc = null;
+  }
 }
 
 // ---------- groups (saved selections) ----------
@@ -198,6 +243,20 @@ ipcMain.handle('groups:save', (_e, groups) => {
 
 ipcMain.handle('hide', () => hideOverlay());
 
+// Pictures of the windows. Needs the Screen Recording permission.
+ipcMain.handle('thumbs', async (_e, wids) => {
+  if (!Array.isArray(wids) || !wids.length) return { access: true, done: [], dir: thumbDir() };
+  const r = await helper(['thumbs', thumbDir(), '720', ...wids.map((w) => String(parseInt(w, 10)))]);
+  return { access: r.access !== false, done: r.done || [], dir: thumbDir() };
+});
+
+ipcMain.handle('screen:grant', async () => {
+  hideOverlay();
+  await helper(['screen', 'prompt']);
+  shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+  return true;
+});
+
 ipcMain.handle('grant', async () => {
   await helper(['trust', 'prompt']);
   shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
@@ -214,6 +273,12 @@ function buildTray() {
     Menu.buildFromTemplate([
       { label: `Show windows   ${hotkeyLabel()}`, click: () => showOverlay() },
       { type: 'separator' },
+      {
+        label: 'Open with four-finger swipe up',
+        type: 'checkbox',
+        checked: settings.gesture,
+        click: (item) => { settings.gesture = item.checked; saveSettings(); startGesture(); },
+      },
       {
         label: 'Open at login',
         type: 'checkbox',
@@ -234,7 +299,7 @@ async function devShot() {
   await new Promise((r) => win.webContents.once('did-finish-load', r));
   mode = 'shot';
   win.webContents.send('mode', { mode: process.env.WS_SHOT_MODE || 'overlay', hotkey: '⌃⌘W' });
-  await new Promise((r) => setTimeout(r, 1800));
+  await new Promise((r) => setTimeout(r, 3800));
   if (process.env.WS_SHOT_JS) {
     const out = await win.webContents.executeJavaScript(process.env.WS_SHOT_JS).catch((e) => `ERR ${e}`);
     console.log('JS>', JSON.stringify(out));
@@ -249,8 +314,10 @@ async function devShot() {
 app.whenReady().then(() => {
   if (app.dock) app.dock.hide();
   if (process.env.WS_SHOT) return devShot();
+  loadSettings();
   createWindow();
   buildTray();
+  startGesture();
   HOTKEY = HOTKEYS.find((k) => { try { return globalShortcut.register(k, toggle); } catch { return false; } }) || '';
   if (process.env.WS_DEBUG) {
     setTimeout(() => {
@@ -264,5 +331,5 @@ app.whenReady().then(() => {
 
 app.on('second-instance', () => showOverlay());
 app.on('before-quit', () => { app.isQuitting = true; });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopGesture(); });
 app.on('window-all-closed', (e) => e.preventDefault());
