@@ -141,8 +141,9 @@ A settings panel inside the overlay: background darkness, background blur, how f
 |---|---|
 | <kbd>⌃</kbd><kbd>⌘</kbd><kbd>W</kbd> or four-finger swipe up | Open or close WindowSweep |
 | Drag | Select every window the box touches |
-| Click | Select or unselect one window |
-| Double-click | Go to that window |
+| Click | Go to that window |
+| <kbd>⌘</kbd> click | Select or unselect one window |
+| Pinch on a window | Zoom into it |
 | <kbd>⌥</kbd> click, or two-finger sideways swipe | Close that window |
 | <kbd>⌥</kbd> drag | Close every window the box touches |
 | <kbd>⌫</kbd> | Close the selection |

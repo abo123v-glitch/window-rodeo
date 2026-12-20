@@ -19,8 +19,9 @@ const root = path.join(__dirname, '..');
     overwrite: true,
     asar: { unpack: '**/*.node' },
     prune: true,
-    ignore: [/^\/native/, /^\/scripts/, /^\/dist/, /^\/docs/, /^\/\.git/, /node_modules\/koffi\/(vendor|doc)/],
+    ignore: [/^\/native/, /^\/scripts/, /^\/assets/, /^\/dist/, /^\/docs/, /^\/\.git/, /node_modules\/koffi\/(vendor|doc)/],
     extraResource: [path.join(root, 'native', 'winctl')],
+    icon: path.join(root, 'assets', 'icon.icns'), // made by scripts/icon.js from docs/src/icon.svg
     extendInfo: { LSUIElement: true },
     osxSign: false,
   });

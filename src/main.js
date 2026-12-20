@@ -9,8 +9,8 @@ const HELPER = app.isPackaged
 
 // Fallbacks if the chosen hotkey is taken. No Option key: Option-click closes windows.
 const HOTKEY_FALLBACKS = ['Control+Command+W', 'Control+Shift+Space', 'F13'];
-const LEAVE_MS = 190; // closing animation
-const LINGER_MS = 220; // stay invisible a moment longer, so leftover scrolling does not reach the app behind
+const LEAVE_MS = 110; // closing animation
+const LINGER_MS = 140; // stay invisible a moment longer, so leftover scrolling does not reach the app behind
 
 const DEFAULTS = {
   hotkey: 'Control+Command+W',
@@ -173,7 +173,8 @@ function startGesture() {
       const lines = buf.split('\n');
       buf = lines.pop();
       for (const line of lines) {
-        if (line === 'up' && mode === 'hidden') showOverlay();
+        if (line === 'touch') warmList(); // four fingers just landed: get the window list ready
+        else if (line === 'up' && mode === 'hidden') showOverlay();
         else if (line === 'down' && mode === 'overlay') hideOverlay(true);
         else if (line === 'lift' && liftWaiter) liftWaiter();
       }
@@ -303,8 +304,8 @@ function hideOverlay(byGesture) {
     hideNow();
   };
   if (byGesture === true) {
-    const earliest = Date.now() + fade + 120;
-    liftWaiter = () => setTimeout(finish, Math.max(0, earliest - Date.now()) + 120);
+    const earliest = Date.now() + fade + 40;
+    liftWaiter = () => setTimeout(finish, Math.max(0, earliest - Date.now()) + 60);
     setTimeout(finish, fade + 1100); // never wait longer than this
   } else {
     setTimeout(finish, fade + (settings.motion ? LINGER_MS : 0));
@@ -345,10 +346,15 @@ async function showSetup() {
 
 async function showOverlay(extra = {}) {
   if (mode === 'overlay' || mode === 'leaving') return;
-  const t = await helper(['trust']);
-  if (!t.trusted) return showSetup();
+  // Ask about the permission only until it has been seen once; after that the overlay opens at once.
+  if (!trustedOnce) {
+    const t = await helper(['trust']);
+    if (!t.trusted) return showSetup();
+    trustedOnce = true;
+  }
   if (mode !== 'hidden') return;
   mode = 'overlay';
+  warmList(); // the list is fetched while the window comes up, not after
   syncWindows();
   const cur = cursorDisplay();
   const displays = screen.getAllDisplays();
@@ -380,7 +386,7 @@ async function showOverlay(extra = {}) {
     }
   }
   setAllBlur(0);
-  rampBlur(settings.blur, 260);
+  rampBlur(settings.blur, 150);
   // macOS sometimes refuses the first request for the keyboard; ask again
   for (const delay of [250, 700]) {
     setTimeout(() => {
@@ -402,6 +408,14 @@ function toggle() {
 // ---------- ipc ----------
 
 let listCache = { at: 0, promise: null };
+let trustedOnce = false;
+
+// Start reading the window list early; the overlay's own request then reuses this run.
+function warmList() {
+  const now = Date.now();
+  if (listCache.promise && now - listCache.at < 900) return;
+  listCache = { at: now, promise: buildList() };
+}
 
 async function buildList() {
   if (DEMO) {
@@ -410,7 +424,10 @@ async function buildList() {
     return { trusted: true, apps: d.apps, groups: d.groups || [] };
   }
   const data = await helper(['list']);
-  if (data.error || !data.trusted) return { trusted: !!data.trusted, apps: [], groups: [], error: data.error };
+  if (data.error || !data.trusted) {
+    if (!data.trusted) trustedOnce = false;
+    return { trusted: !!data.trusted, apps: [], groups: [], error: data.error };
+  }
   await loadIcons(data.apps);
   for (const a of data.apps) {
     for (const w of a.windows) {
@@ -428,7 +445,7 @@ async function buildList() {
 // Both screens ask at the same moment; answer them from one helper run.
 ipcMain.handle('list', () => {
   const now = Date.now();
-  if (!listCache.promise || now - listCache.at > 250) listCache = { at: now, promise: buildList() };
+  if (!listCache.promise || now - listCache.at > 600) listCache = { at: now, promise: buildList() };
   return listCache.promise;
 });
 

@@ -11,8 +11,8 @@
   --accent: #ffd21f;
   --accent-ink: #1d1c1a;
   --danger: #ff5a4f;
-  --in: 260ms;
-  --out: 190ms;
+  --in: 150ms;
+  --out: 110ms;
 }
 
 * { box-sizing: border-box; }
@@ -86,7 +86,7 @@ body.nomotion #backdrop, body.nomotion #stage, body.nomotion .tile { transition:
   from { opacity: 0; translate: 0 14px; }
   to { opacity: 1; translate: 0 0; }
 }
-body.entering .tile { animation: tileIn 300ms cubic-bezier(0.2, 0.9, 0.25, 1.1) backwards; animation-delay: calc(var(--i, 0) * 7ms); }
+body.entering .tile { animation: tileIn 170ms cubic-bezier(0.2, 0.9, 0.25, 1.1) backwards; animation-delay: calc(min(var(--i, 0), 30) * 3ms); }
 
 /* ---------- header ---------- */
 
@@ -187,6 +187,8 @@ main::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
   z-index: 6;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
 }
+/* pinch on a window: it follows the fingers, with no easing in between */
+.tile.pinched:hover { transform: scale(var(--zoom)); transition: box-shadow 0.16s ease-out; transition-delay: 0s; z-index: 8; }
 body.dragging .tile:hover, body.settings-open .tile:hover { transform: none; box-shadow: none; }
 
 .thumb {
@@ -242,7 +244,7 @@ body.dragging .tile:hover, body.settings-open .tile:hover { transform: none; box
 
 .tile.sel { background: var(--accent); color: var(--accent-ink); }
 .tile.sel .sub { color: rgba(29, 28, 26, 0.65); }
-.tile.going { opacity: 0.2; }
+.tile.going { opacity: 0; scale: 0.9; pointer-events: none; transition: opacity 0.11s ease-in, scale 0.11s ease-in; }
 body.alt .tile:hover:not(.sel) { background: var(--danger); color: #fff; }
 body.alt .tile:hover:not(.sel) .sub { color: rgba(255, 255, 255, 0.75); }
 

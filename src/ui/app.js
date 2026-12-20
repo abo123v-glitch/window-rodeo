@@ -45,7 +45,17 @@ async function refresh() {
   const alive = new Set(allWindows().map((w) => w.id));
   for (const id of [...state.sel]) if (!alive.has(id)) state.sel.delete(id);
   if (state.filterGroup && !state.groups.some((g) => g.id === state.filterGroup)) state.filterGroup = null;
+  const sig = signature();
+  if (sig === listSig && content.childElementCount) return; // nothing changed: leave the picture alone
+  listSig = sig;
   render();
+  if (typeof paintThumbs === 'function') paintThumbs();
+}
+
+// What the list looked like when it was last drawn.
+let listSig = '';
+function signature() {
+  return JSON.stringify([state.apps.map((a) => [a.name, a.hidden, a.windows.map((w) => [w.id, w.title, w.minimized, w.onScreen])]), state.groups]);
 }
 
 function refreshSoon() {
@@ -147,10 +157,6 @@ function makeTile(app, w, i) {
     closeIds([w.id]);
   });
   tile.append(x);
-  tile.addEventListener('dblclick', (e) => {
-    if (e.target.closest('button') || e.altKey) return;
-    window.ws.act('raise', [w.id]);
-  });
   return tile;
 }
 
@@ -492,7 +498,16 @@ async function closeIds(ids) {
   for (const t of content.querySelectorAll('.tile')) if (ids.includes(t.dataset.id)) t.classList.add('going');
   ids.forEach((id) => state.sel.delete(id));
   paintSelection();
-  await window.ws.act('close', ids);
+  const sent = window.ws.act('close', ids);
+  setTimeout(() => {
+    const gone = new Set(ids);
+    for (const a of state.apps) a.windows = a.windows.filter((w) => !gone.has(w.id));
+    state.apps = state.apps.filter((a) => a.windows.length);
+    render();
+    listSig = signature();
+    paintThumbs();
+  }, 120);
+  await sent;
   refreshSoon();
   // A window that is still there is asking something (save changes?).
   // Step aside and bring it forward so the question can be answered.
@@ -607,6 +622,7 @@ scroll.addEventListener('mousedown', (e) => {
     moved: false,
     tile: e.target.closest('.tile'),
     alt: e.altKey,
+    pick: e.metaKey || e.ctrlKey || e.shiftKey,
     base: new Set(state.sel),
     rects: null,
     raf: 0,
@@ -679,9 +695,12 @@ window.addEventListener('mouseup', (e) => {
   const id = d.tile.dataset.id;
   if (d.alt || e.altKey) return closeIds([id]);
   if (state.settings.view === '3d' && !d.tile.classList.contains('front')) return deckGo(Number(d.tile.dataset.idx));
-  if (state.sel.has(id)) state.sel.delete(id);
-  else state.sel.add(id);
-  paintSelection();
+  if (d.pick || e.metaKey || e.ctrlKey || e.shiftKey) {
+    if (state.sel.has(id)) state.sel.delete(id);
+    else state.sel.add(id);
+    return paintSelection();
+  }
+  window.ws.act('raise', [id]); // a plain click goes straight to that window
 });
 
 // Hover zoom grows away from the nearest edge, so a big tile stays on screen.
@@ -689,11 +708,49 @@ content.addEventListener('mouseover', (e) => {
   const t = e.target.closest('.tile');
   if (!t || state.settings.view === '3d' || t.matches('.zoom-set:hover')) return;
   for (const o of content.querySelectorAll('.zoom-set')) o.classList.remove('zoom-set');
+  unpinch(t);
   const r = scroll.getBoundingClientRect(), b = t.getBoundingClientRect();
   const ox = clamp((b.left + b.width / 2 - r.left) / r.width);
   const oy = clamp((b.top + b.height / 2 - r.top) / r.height);
   t.style.transformOrigin = `${(ox * 100).toFixed(1)}% ${(oy * 100).toFixed(1)}%`;
   t.classList.add('zoom-set');
+});
+
+// Trackpad: pinch on the window under the pointer and it grows with the fingers, like zooming into a photo.
+function baseZoom(t) {
+  return Number(t.dataset.zoom) || Number(getComputedStyle(t).getPropertyValue('--zoom')) || 1;
+}
+
+function unpinch(keep) {
+  for (const o of content.querySelectorAll('.pinched')) {
+    if (o === keep) continue;
+    o.classList.remove('pinched');
+    if (o.dataset.zoom0 === '') o.style.removeProperty('--zoom');
+    else o.style.setProperty('--zoom', o.dataset.zoom0);
+    delete o.dataset.zoom;
+  }
+}
+
+function pinch(e) {
+  const t = e.target.closest('.tile');
+  if (!t || state.settings.view === '3d' || drag) return;
+  if (!t.classList.contains('pinched')) {
+    t.dataset.zoom0 = t.style.getPropertyValue('--zoom');
+    // start from the size the window is shown at right now
+    t.dataset.zoom = String(t.getBoundingClientRect().width / t.offsetWidth || baseZoom(t));
+    t.classList.add('pinched');
+  }
+  const r = scroll.getBoundingClientRect();
+  const most = Math.max(1.2, Math.min((r.width * 0.96) / t.offsetWidth, (window.innerHeight * 0.94) / t.offsetHeight));
+  const z = clamp(baseZoom(t) * Math.exp(-e.deltaY * 0.012), 1, most);
+  t.dataset.zoom = String(z);
+  t.style.setProperty('--zoom', z.toFixed(4));
+}
+
+// the pointer left the window: it goes back to its usual size
+content.addEventListener('mouseout', (e) => {
+  const t = e.target.closest('.tile.pinched');
+  if (t && !(e.relatedTarget && t.contains(e.relatedTarget))) unpinch();
 });
 
 // Trackpad: swipe a tile sideways with two fingers to close it.
@@ -710,6 +767,10 @@ function swipeReset() {
 }
 
 scroll.addEventListener('wheel', (e) => {
+  if (e.ctrlKey) { // a trackpad pinch arrives as a wheel event with Control set
+    e.preventDefault();
+    return pinch(e);
+  }
   if (state.settings.view === '3d' && deck.tiles.length) {
     e.preventDefault();
     const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
@@ -1013,18 +1074,23 @@ window.ws.onMode((m) => {
   deck.pos = 0;
   deck.target = 0;
 
-  // start empty and closed, then let everything arrive with motion
+  // Draw the windows known from last time at once, so nothing waits on the system;
+  // the fresh list replaces them a moment later, and only if something changed.
   content.textContent = '';
   document.body.classList.remove('shown');
   document.body.classList.add('entering');
   clearTimeout(enterTimer);
-  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('shown')));
+  listSig = '';
+  if (state.apps.length) {
+    listSig = signature();
+    render();
+    paintThumbs();
+  }
+  requestAnimationFrame(() => document.body.classList.add('shown'));
+  enterTimer = setTimeout(() => document.body.classList.remove('entering'), 330);
 
   if (m.main !== false) search.focus();
-  refresh().then(() => {
-    enterTimer = setTimeout(() => document.body.classList.remove('entering'), 900);
-    return loadThumbs();
-  });
+  refresh().then(() => loadThumbs());
 });
 
 window.ws.onLeave(() => {

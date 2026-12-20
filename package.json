@@ -1,7 +1,7 @@
 {
   "name": "windowsweep",
   "productName": "WindowSweep",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "See every open window, lasso many, close or group them.",
   "main": "src/main.js",
   "private": true,

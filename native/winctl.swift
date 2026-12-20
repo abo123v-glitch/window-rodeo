@@ -363,6 +363,7 @@ nonisolated(unsafe) var gTracking = false
 nonisolated(unsafe) var gFired = false
 nonisolated(unsafe) var gX0 = 0.0, gY0 = 0.0, gT0 = 0.0, gLastFire = 0.0
 nonisolated(unsafe) var gAwaitLift = false
+nonisolated(unsafe) var gLastTouch = 0.0
 
 // One touch record is 96 bytes: state at +20, normalized x at +32, y at +36 (0 = bottom, 1 = top).
 let touchFrame: MTFrameCallback = { _, touches, count, time, _ in
@@ -382,10 +383,14 @@ let touchFrame: MTFrameCallback = { _, touches, count, time, _ in
     }
     guard n == 4 else { gTracking = false; return 0 }
     let x = sx / 4, y = sy / 4
-    if !gTracking { gTracking = true; gFired = false; gX0 = x; gY0 = y; gT0 = time; return 0 }
+    if !gTracking {
+        gTracking = true; gFired = false; gX0 = x; gY0 = y; gT0 = time
+        if time - gLastTouch > 1.5 { gLastTouch = time; print("touch"); fflush(stdout) }
+        return 0
+    }
     if gFired { return 0 }
     let dx = x - gX0, dy = y - gY0
-    if abs(dy) > 0.09, abs(dy) > abs(dx) * 1.5, time - gLastFire > 0.7 {
+    if abs(dy) > 0.06, abs(dy) > abs(dx) * 1.5, time - gLastFire > 0.7 {
         gFired = true; gLastFire = time; gAwaitLift = true
         print(dy > 0 ? "up" : "down"); fflush(stdout)
     } else if time - gT0 > 0.5 {
