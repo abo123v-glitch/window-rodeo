@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, shell, 
 const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const makeExtras = require('./extras');
 
 const HELPER = app.isPackaged
   ? path.join(process.resourcesPath, 'winctl')
@@ -24,6 +25,7 @@ const DEFAULTS = {
   view: 'grid',
   motion: true,
   desktops: true,
+  ...makeExtras.EXTRAS, // all off
 };
 
 const wins = new Map(); // display id -> BrowserWindow
@@ -123,6 +125,7 @@ function registerHotkey(wanted) {
 function publicState() {
   return {
     settings,
+    works: extras.publicWorks(),
     hotkey: hotkeyLabel(),
     openAtLogin: app.getLoginItemSettings().openAtLogin,
     screens: screen.getAllDisplays().length,
@@ -241,6 +244,21 @@ function loadGroups() {
 
 const saveGroups = (groups) => writeJson(groupsFile(), groups);
 
+// ---------- the optional extras (src/extras.js) ----------
+
+const extras = makeExtras({
+  HELPER,
+  helper,
+  settings: () => settings,
+  send: (what, data) => broadcast('x', { what, data }),
+  writeJson,
+  dataFile: (name) => path.join(app.getPath('userData'), name),
+  freshList: () => { listCache.promise = null; warmList(); return listCache.promise; },
+  thumbDir,
+  icons: loadIcons,
+  hide: () => hideOverlay(false, CATCH_MS),
+});
+
 // ---------- windows: one overlay per screen ----------
 
 // Above everything, on every desktop. Set once, not on each opening.
@@ -340,6 +358,7 @@ function hideNow() {
   clearInterval(blurTimer);
   blurNow = 0;
   callOffLeaving();
+  extras.stopReading();
   if (!process.env.WS_KEEP_OPEN) app.hide(); // hand focus back to the app that was in front
 }
 
@@ -556,13 +575,18 @@ async function buildList() {
   const known = new Set(data.known || []);
   for (const a of data.apps) for (const w of a.windows) known.add(w.id);
   let groups = loadGroups();
-  if (data.known && data.known.length) {
+  if (settings.xGroups) {
+    const kept = await extras.onList(data, groups);
+    if (JSON.stringify(kept) !== JSON.stringify(groups)) saveGroups(kept);
+    groups = kept;
+  } else if (data.known && data.known.length) {
     const kept = groups
       .map((g) => ({ ...g, members: g.members.filter((id) => known.has(id)) }))
       .filter((g) => g.members.length);
     if (JSON.stringify(kept) !== JSON.stringify(groups)) saveGroups(kept);
     groups = kept;
   }
+  if (!settings.xGroups) await extras.onList(data, groups);
   return { trusted: true, apps: data.apps, groups, desktops, known: [...known].map((id) => id.split(':')[1]) };
 }
 
@@ -597,9 +621,13 @@ ipcMain.handle('act', async (_e, cmd, ids) => {
   if (!['close', 'minimize', 'raise'].includes(cmd) || !Array.isArray(ids) || !ids.length) return { ok: false };
   if (DEMO) return { ok: false };
   if (cmd === 'raise') hideOverlay(false, CATCH_MS);
+  if (cmd === 'close') ids = ids.filter((id) => !extras.isPinned(id)); // checked here too, not only on the page
+  if (!ids.length) return { ok: false };
+  const batch = cmd === 'close' ? await extras.beforeClose(ids) : null;
   listCache.promise = null;
   const r = await helper([cmd, ...ids.map(String)]);
   listCache.promise = null; // a list read while this was running may be half old
+  extras.afterClose(batch);
   return r;
 });
 
@@ -614,18 +642,56 @@ ipcMain.handle('arrange', async (e, ids) => {
   const gap = 8;
   const cw = Math.floor((a.width - gap * (cols + 1)) / cols);
   const ch = Math.floor((a.height - gap * (rows + 1)) / rows);
-  const frames = ids.map((id, i) => {
+  return placeWindows(ids.map((id, i) => {
     const c = i % cols, r = Math.floor(i / cols);
-    return `${id}:${a.x + gap + c * (cw + gap)}:${a.y + gap + r * (ch + gap)}:${cw}:${ch}`;
-  });
+    return [id, a.x + gap + c * (cw + gap), a.y + gap + r * (ch + gap), cw, ch];
+  }));
+});
+
+async function placeWindows(frames) {
   hideOverlay(false, CATCH_MS);
   listCache.promise = null;
-  await helper(['frame', ...frames]);
-  return helper(['raise', ...ids.map(String)]);
+  await helper(['frame', ...frames.map((f) => f.join(':'))]);
+  return helper(['raise', ...frames.map((f) => String(f[0]))]);
+}
+
+// Snap: each window gets a part of the screen the request came from, given as fractions.
+ipcMain.handle('place', async (e, items) => {
+  if (DEMO || !settings.xSnap || !Array.isArray(items)) return { ok: false };
+  items = items.filter((it) => it && /^\d+:\d+$/.test(it.id) && Array.isArray(it.zone) && it.zone.length === 4 && it.zone.every((n) => n >= 0 && n <= 1));
+  if (!items.length) return { ok: false };
+  const a = screen.getDisplayMatching(BrowserWindow.fromWebContents(e.sender).getBounds()).workArea;
+  const gap = 8;
+  return placeWindows(items.map(({ id, zone: [x, y, w, h] }) => {
+    // whole points between neighbours, the full gap at the screen's edges
+    const l = a.x + Math.round(x * (a.width - gap)) + gap, t = a.y + Math.round(y * (a.height - gap)) + gap;
+    const r = a.x + Math.round((x + w) * (a.width - gap)), b = a.y + Math.round((y + h) * (a.height - gap));
+    return [id, l, t, r - l, b - t];
+  }));
+});
+
+ipcMain.handle('x', async (_e, what, arg) => {
+  if (DEMO) {
+    const r = (demoData().x || {})[what] || {};
+    if (r.apps) await loadIcons(r.apps);
+    return r;
+  }
+  const r = await extras.run(what, arg);
+  if (what === 'pin') listCache.promise = null; // the list carries the pins
+  return r;
+});
+
+// macOS puts its question under the overlay, so step aside while it is asked.
+ipcMain.handle('tabs:grant', async (_e, bundleId) => {
+  if (DEMO || !settings.xTabs || !/^[\w.-]+$/.test(String(bundleId))) return;
+  hideNow();
+  await new Promise((done) => execFile(HELPER, ['automation', bundleId, 'prompt'], { timeout: 180000 }, done));
+  showOverlay();
 });
 
 ipcMain.handle('groups:save', (e, groups) => {
   if (!Array.isArray(groups)) return false;
+  if (settings.xGroups) groups = extras.describe(groups);
   saveGroups(groups);
   listCache.promise = null;
   broadcast('groups', groups, BrowserWindow.fromWebContents(e.sender));
@@ -653,7 +719,10 @@ async function captureThumbs() {
   const wids = all.map((w) => String(w.wid));
   // an app that was too slow to answer keeps its pictures: only closed windows lose them
   dropOldThumbs(new Set([...wids, ...(listed.known || [])]));
-  return shoot(dir, 1200, wids);
+  const r = await shoot(dir, 1200, wids);
+  extras.readText(r.fresh, all.map((w) => w.wid));
+  extras.foldersAhead();
+  return { access: r.access, dir };
 }
 
 /** Take pictures of these windows and pass each one on to the overlay as soon as it is there. */
@@ -661,6 +730,7 @@ function shoot(dir, width, wids) {
   return new Promise((resolve) => {
     const p = spawn(HELPER, ['thumbs', dir, String(width), ...wids], { stdio: ['ignore', 'pipe', 'ignore'] });
     const stop = setTimeout(() => p.kill(), 15000);
+    const fresh = [];
     let buf = '', access = true, batch = [], timer = null;
     // pass pictures on as they are ready, a few at a time
     const flush = () => {
@@ -675,12 +745,14 @@ function shoot(dir, width, wids) {
       buf = lines.pop();
       for (const line of lines) {
         const m = /^(new|same) (\d+)$/.exec(line);
-        if (m) batch.push([Number(m[2]), m[1] === 'new']);
-        else try { access = JSON.parse(line).access !== false; } catch {}
+        if (m) {
+          batch.push([Number(m[2]), m[1] === 'new']);
+          if (m[1] === 'new') fresh.push(Number(m[2]));
+        } else try { access = JSON.parse(line).access !== false; } catch {}
       }
       if (batch.length && !timer) timer = setTimeout(flush, 40);
     });
-    const end = () => { clearTimeout(stop); flush(); resolve({ access, dir }); };
+    const end = () => { clearTimeout(stop); flush(); resolve({ access, dir, fresh }); };
     p.on('error', end);
     p.on('close', end);
   });
@@ -735,6 +807,13 @@ ipcMain.handle('settings:set', (_e, patch) => {
   }
   saveSettings();
   if ('gesture' in patch) startGesture();
+  if (Object.keys(patch).some((k) => k in makeExtras.EXTRAS)) {
+    if (!settings.xTabs && settings.view === 'tabs') settings.view = 'grid';
+    if (!settings.xMem && settings.view === 'mem') settings.view = 'grid';
+    saveSettings();
+    listCache.promise = null;
+    extras.apply();
+  }
   if ('blur' in patch && mode === 'overlay') applyBlur();
   const state = { ...publicState(), hotkeyOk };
   broadcast('settings', state);
@@ -806,6 +885,7 @@ app.whenReady().then(() => {
   buildTray();
   registerHotkey(settings.hotkey);
   startGesture();
+  extras.apply();
   powerMonitor.on('resume', () => setTimeout(startGesture, 2000));
   powerMonitor.on('lock-screen', () => {
     if (mode === 'overlay' || mode === 'leaving') hideNow();
@@ -841,5 +921,5 @@ app.whenReady().then(() => {
 
 app.on('second-instance', () => showOverlay());
 app.on('before-quit', () => { app.isQuitting = true; });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); stopGesture(); clearThumbs(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopGesture(); extras.stop(); clearThumbs(); });
 app.on('window-all-closed', (e) => e.preventDefault());

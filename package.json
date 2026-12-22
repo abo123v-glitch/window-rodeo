@@ -9,7 +9,7 @@
     "helper": "swiftc -O -o native/winctl native/winctl.swift",
     "start": "electron .",
     "test": "electron scripts/uitest.js",
-    "test:main": "electron scripts/maintest.js && electron scripts/maintest-setup.js",
+    "test:main": "node scripts/extrastest.js && electron scripts/maintest.js && electron scripts/maintest-setup.js && electron scripts/maintest-extras.js",
     "build": "npm run helper && node scripts/build.js"
   },
   "devDependencies": {

@@ -22,7 +22,10 @@ const root = path.join(__dirname, '..');
     ignore: [/^\/native/, /^\/scripts/, /^\/assets/, /^\/dist/, /^\/docs/, /^\/\.git/, /node_modules\/koffi\/(vendor|doc)/],
     extraResource: [path.join(root, 'native', 'winctl')],
     icon: path.join(root, 'assets', 'icon.icns'), // made by scripts/icon.js from docs/src/icon.svg
-    extendInfo: { LSUIElement: true },
+    extendInfo: {
+      LSUIElement: true,
+      NSAppleEventsUsageDescription: 'Only for the optional Tabs view: to list, open and close your browser tabs. Nothing leaves this Mac.',
+    },
     osxSign: false,
   });
   const built = path.join(out, 'WindowSweep.app');

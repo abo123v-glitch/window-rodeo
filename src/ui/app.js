@@ -34,6 +34,11 @@ const state = {
   display: null, // where this overlay's screen sits
   settings: { sort: 'app', view: 'grid', hoverZoom: 1.7, tileSize: 236, bgOpacity: 0.8, blur: 26, motion: true, desktops: true },
   dups: [],
+  // for the optional extras (extras.js)
+  works: [],
+  unused: [],
+  tabs: null,
+  mem: null,
 };
 
 let refreshTimer = 0;
@@ -76,14 +81,15 @@ async function readList(no) {
   state.groups = data.groups;
   state.desktops = data.desktops || [];
   const alive = new Set(allWindows().map((w) => w.id));
-  for (const id of [...state.sel]) if (!alive.has(id)) state.sel.delete(id);
-  for (const id of tileCache.keys()) if (!alive.has(id)) tileCache.delete(id);
+  for (const id of [...state.sel]) if (!alive.has(id) && !isTab(id)) state.sel.delete(id);
+  for (const id of tileCache.keys()) if (!alive.has(id) && !isTab(id)) tileCache.delete(id);
   if (state.filterGroup && !state.groups.some((g) => g.id === state.filterGroup)) state.filterGroup = null;
   if (state.deskId && !myDesktops().some((d) => d.id === state.deskId)) state.deskId = null;
   if (signature() === listSig && content.childElementCount) {
     // nothing in the list moved: leave the picture alone, refresh only what hangs off it
     renderDesks();
     updateDups(visibleItems());
+    updateUnused(visibleItems());
     return;
   }
   document.body.classList.remove('entering'); // a correction must not replay the entrance
@@ -97,7 +103,7 @@ function signature() {
   const order = recent ? allWindows().sort((a, b) => a.z - b.z).map((w) => w.id) : 0;
   return JSON.stringify([
     state.apps.map((a) => [a.name, a.hidden, a.windows.map((w) => [
-      w.id, w.title, w.path, w.minimized, w.onScreen, w.displayId, w.spaces, float ? [w.x, w.y, w.w, w.h] : 0,
+      w.id, w.title, w.path, w.minimized, w.onScreen, w.displayId, w.spaces, float ? [w.x, w.y, w.w, w.h] : 0, w.pinned, idleDays(w),
     ])]),
     order, state.groups, state.desktops.map((d) => [d.id, d.name, d.current]),
   ]);
@@ -148,14 +154,15 @@ function groupOf(id) {
 }
 
 function matches(app, w) {
-  if (!onMyScreen(w)) return false;
-  if (state.deskId && !(w.spaces || []).includes(state.deskId)) return false;
-  if (state.filterGroup) {
+  if (!w.tab && !onMyScreen(w)) return false;
+  if (!w.tab && state.deskId && !(w.spaces || []).includes(state.deskId)) return false;
+  if (!w.tab && state.filterGroup) {
     const g = state.groups.find((x) => x.id === state.filterGroup);
     if (!g || !g.members.includes(w.id)) return false;
   }
   if (!state.query) return true;
   const hay = `${w.title} ${app.name} ${w.path || ''}`.toLowerCase();
+  if (xOn('xText') && !w.tab) return matchesInside(hay, w);
   return state.query.toLowerCase().split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
 }
 
@@ -166,7 +173,10 @@ function shortPath(p) {
 /** [{app, w}] that pass the filters, in the chosen order. */
 function visibleItems() {
   const items = [];
-  for (const app of state.apps) for (const w of app.windows) if (matches(app, w)) items.push({ app, w });
+  const { view } = state.settings;
+  if (view === 'mem') return items;
+  const from = view === 'tabs' ? (state.tabs ? state.tabs.apps : []) : state.apps;
+  for (const app of from) for (const w of app.windows) if (matches(app, w)) items.push({ app, w });
   const sort = state.settings.sort;
   if (sort === 'recent') items.sort((a, b) => a.w.z - b.w.z);
   else if (sort === 'newest') items.sort((a, b) => b.w.wid - a.w.wid);
@@ -189,13 +199,15 @@ const tileCache = new Map(); // window id -> { key, tile }
 function makeTile(app, w, i) {
   const g = groupOf(w.id);
   const bits = [];
+  if (foundInside(app, w)) bits.push('Found in its text');
+  if (idleDays(w)) bits.push(`Not used for ${idleDays(w) === 1 ? '1 day' : `${idleDays(w)} days`}`);
   if (w.minimized) bits.push('Minimized');
   else if (app.hidden) bits.push('Hidden');
-  else if (!w.onScreen) bits.push(deskName(w));
+  else if (!w.onScreen && !w.tab) bits.push(deskName(w));
   if (g) bits.push(g.name);
   if (w.path) bits.push(shortPath(w.path));
   const title = w.title || `${app.name} window`;
-  const key = JSON.stringify([title, bits, g && g.color, app.bundlePath, !!app.icon]);
+  const key = JSON.stringify([title, bits, g && g.color, app.bundlePath, !!app.icon, xOn('xPin') && !w.tab, !!w.pinned]);
 
   let kept = tileCache.get(w.id);
   if (!kept || kept.key !== key) {
@@ -204,7 +216,7 @@ function makeTile(app, w, i) {
   }
   const tile = kept.tile;
   // wipe whatever the last view, zoom or swipe left on it
-  tile.className = 'tile';
+  tile.className = w.pinned && xOn('xPin') ? 'tile pinned' : 'tile';
   tile.style.cssText = '';
   delete tile.dataset.idx;
   delete tile.dataset.hz;
@@ -257,6 +269,15 @@ function buildTile(app, w, title, bits, g) {
     if (!justMoved()) closeIds([w.id]);
   });
   tile.append(x);
+  if (xOn('xPin') && !w.tab) {
+    const p = el('button', 'pin');
+    p.title = w.pinned ? 'Unpin' : 'Pin: it cannot be closed from here';
+    p.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!justMoved()) pin([w.id]);
+    });
+    tile.append(p);
+  }
   return tile;
 }
 
@@ -293,7 +314,7 @@ function deskName(w) {
 }
 
 function renderDesks() {
-  const list = state.settings.desktops ? myDesktops() : [];
+  const list = state.settings.desktops && !aside() ? myDesktops() : [];
   desks.hidden = list.length < 2;
   if (desks.hidden) { desks.textContent = ''; return; }
   const cards = list.map((d) => {
@@ -406,14 +427,18 @@ function render() {
   renderDesks();
   renderChips();
   content.textContent = '';
-  content.className = `view-${view}`;
+  content.className = view === 'tabs' ? 'view-list view-tabs' : `view-${view}`; // tabs are drawn as a list
   scroll.classList.toggle('floating', view === 'float' || view === '3d');
   deck.tiles = [];
 
-  if (!items.length) {
+  if (view === 'tabs') tabsNotes();
+  if (view === 'mem') {
+    if (state.mem) paintMem();
+    else countEl.textContent = '';
+  } else if (!items.length) {
     content.className = '';
     scroll.classList.remove('floating');
-    content.append(el('div', 'empty', state.query ? 'No window matches that.' : state.deskId ? 'Nothing open on this desktop.' : 'No open windows here.'));
+    if (view !== 'tabs' || !content.childElementCount) content.append(el('div', 'empty', emptyText()));
   } else if (view === 'float') {
     renderFloat(items);
   } else if (view === '3d') {
@@ -458,11 +483,16 @@ function render() {
     content.append(grid);
   }
 
-  const total = allWindows().length;
-  const where = state.displayId == null ? '' : ' on this screen';
-  countEl.textContent = items.length === total ? `${total} windows${where}` : `${items.length} of ${total} windows`;
+  if (view !== 'mem') {
+    const tabs = view === 'tabs';
+    const total = tabs ? (state.tabs ? state.tabs.apps.reduce((n, a) => n + a.windows.length, 0) : 0) : allWindows().length;
+    const what = tabs ? 'tabs' : 'windows';
+    const where = state.displayId == null || tabs ? '' : ' on this screen';
+    countEl.textContent = items.length === total ? `${total} ${what}${where}` : `${items.length} of ${total} ${what}`;
+  }
 
   updateDups(items);
+  updateUnused(items);
   paintSelection();
   paintThumbs();
 
@@ -472,6 +502,17 @@ function render() {
     hoverZoom(t);
     t.classList.add('zoom-set');
   }
+}
+
+function emptyText() {
+  if (state.settings.view === 'tabs') {
+    if (!state.tabs) return 'Reading your tabs…';
+    if (state.tabs.none) return 'No browser is open.';
+    if (state.tabs.failed) return 'Could not read the tabs. Close this and open it again.';
+    return state.query ? 'No tab matches that.' : 'No open tabs.';
+  }
+  if (state.query) return xOn('xText') && reading ? 'Nothing yet. Still reading the text in your windows…' : 'No window matches that.';
+  return state.deskId ? 'Nothing open on this desktop.' : 'No open windows here.';
 }
 
 // duplicates: same app, same title, same file; keep the most recently used one
@@ -663,6 +704,7 @@ function deckGo(to) {
 
 function renderChips() {
   chips.textContent = '';
+  if (aside()) return;
   const here = new Set(allWindows().map((w) => w.id));
   for (const g of state.groups) {
     const mine = g.members.filter((id) => here.has(id));
@@ -693,6 +735,7 @@ function renderChips() {
     });
     chips.append(chip);
   }
+  workChips();
 }
 
 function paintSelection() {
@@ -750,6 +793,7 @@ window.ws.onThumbs(({ dir, pics }) => {
     paintSoon = 0;
     paintThumbs();
     renderDesks();
+    peekPaint();
   });
 });
 
@@ -773,8 +817,13 @@ let closesOut = 0;
 let closeCheck = 0;
 
 async function closeIds(ids) {
-  ids = ids.filter((id) => !closing.has(id));
+  if (ids.some(isTab)) {
+    closedAt = performance.now();
+    return closeTabs(ids.filter(isTab));
+  }
+  ids = withoutPinned(ids.filter((id) => !closing.has(id)));
   if (!ids.length) return;
+  closedAt = performance.now();
   for (const t of content.querySelectorAll('.tile')) if (ids.includes(t.dataset.id)) t.classList.add('going');
   ids.forEach((id) => { state.sel.delete(id); closing.set(id, session); });
   paintSelection();
@@ -824,8 +873,9 @@ async function run(act) {
   const ids = selectedIds();
   if (!ids.length) return;
   if (act === 'close') return closeIds(ids);
-  if (act === 'group') return openPrompt();
-  if (act === 'raise') return window.ws.act('raise', ids);
+  if (act === 'group' || act === 'work') return openPrompt(act);
+  if (act === 'pin') return pin(ids);
+  if (act === 'raise') return isTab(ids[0]) ? goTo(ids[0]) : window.ws.act('raise', ids);
   if (act === 'arrange') return window.ws.arrange(ids);
   if (act === 'minimize') {
     await window.ws.act('minimize', ids);
@@ -848,9 +898,15 @@ dupsBtn.addEventListener('click', () => {
 
 // ---------- group prompt ----------
 
-function openPrompt() {
+let promptFor = 'group'; // or 'work': the same box names a workspace
+
+function openPrompt(what = 'group') {
+  promptFor = what;
   prompt.hidden = false;
-  groupName.value = `Group ${state.groups.length + 1}`;
+  const work = what === 'work';
+  prompt.querySelector('label').textContent = work ? 'Name this workspace' : 'Name this group';
+  prompt.querySelector('.primary').textContent = work ? 'Save workspace' : 'Save group';
+  groupName.value = work ? `Workspace ${state.works.length + 1}` : `Group ${state.groups.length + 1}`;
   groupName.focus();
   groupName.select();
 }
@@ -864,6 +920,12 @@ $('#promptCancel').addEventListener('click', closePrompt);
 $('#promptForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const ids = selectedIds();
+  if (promptFor === 'work') {
+    const name = groupName.value.trim() || `Workspace ${state.works.length + 1}`;
+    if (ids.length) saveWork(name, ids);
+    closePrompt();
+    return render();
+  }
   const name = groupName.value.trim() || `Group ${state.groups.length + 1}`;
   if (ids.length) {
     // a window lives in one group at a time
@@ -960,6 +1022,7 @@ function endDrag() {
   drag = null;
   lassoEl.hidden = true;
   document.body.classList.remove('dragging');
+  snapGhostOff();
 }
 
 // Escape, or the button let go somewhere else: as if the drag never happened.
@@ -975,10 +1038,16 @@ window.addEventListener('mousemove', (e) => {
   if (!drag) return;
   if (!(e.buttons & 1)) return cancelDrag();
   drag.last = e;
+  if (drag.snap) return snapMove(e);
   if (!drag.moved) {
     const p = contentPoint(e);
     if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < 5) return;
     drag.far = true;
+    if (snapWants(drag)) {
+      drag.snap = true;
+      snapStart(drag);
+      return snapMove(e);
+    }
     if (state.settings.view === '3d') return; // the deck has no lasso
     drag.moved = true;
     document.body.classList.remove('entering');
@@ -997,6 +1066,7 @@ window.addEventListener('mouseup', (e) => {
   const d = drag;
   endDrag();
   if (redrawLater) setTimeout(redraw); // a refresh came in meanwhile; draw it after this click is handled
+  if (d.snap) return snapDrop(e);
   if (d.moved) {
     // Option held while dragging: close everything the lasso touched.
     if (d.alt || e.altKey) {
@@ -1018,7 +1088,7 @@ window.addEventListener('mouseup', (e) => {
     else state.sel.add(id);
     return paintSelection();
   }
-  window.ws.act('raise', [id]); // a plain click goes straight to that window
+  goTo(id); // a plain click goes straight to that window
 });
 
 // A tile grows around its own middle, but slides along the edges, so all of it stays in view.
@@ -1050,7 +1120,7 @@ function zoomTo(t, k) {
 }
 
 function hoverZoom(t) {
-  const want = state.settings.view === 'list' ? 1.06 : Number(t.dataset.hz) || state.settings.hoverZoom;
+  const want = ['list', 'tabs'].includes(state.settings.view) ? 1.06 : Number(t.dataset.hz) || state.settings.hoverZoom;
   zoomTo(t, Math.min(want, maxZoom(t)));
 }
 
@@ -1080,7 +1150,7 @@ function unpinch(keep) {
 
 function pinch(e) {
   const t = e.target.closest('.tile');
-  if (!t || ['3d', 'list'].includes(state.settings.view) || drag || !live()) return;
+  if (!t || ['3d', 'list', 'tabs'].includes(state.settings.view) || drag || !live()) return;
   if (zoomer.tile !== t || !t.classList.contains('pinched')) {
     unpinch(t);
     cancelAnimationFrame(zoomer.raf);
@@ -1181,8 +1251,9 @@ const RANGES = {
   blur: (v) => String(Math.round(v)),
   hoverZoom: (v) => `${Number(v).toFixed(2)}×`,
   tileSize: (v) => `${Math.round(v)} px`,
+  cleanDays: (v) => (Number(v) === 1 ? '1 day' : `${Math.round(v)} days`),
 };
-const TOGGLES = ['motion', 'gesture', 'allScreens', 'desktops'];
+const TOGGLES = ['motion', 'gesture', 'allScreens', 'desktops', 'xUndo', 'xWork', 'xGroups', 'xClean', 'xPeek', 'xText', 'xSnap', 'xTabs', 'xPin', 'xMem'];
 let sendTimer = 0;
 let pending = {};
 let listening = false;
@@ -1196,8 +1267,9 @@ function applyLook() {
   document.body.classList.toggle('nomotion', !s.motion);
   for (const b of document.querySelectorAll('#sortSeg button')) b.classList.toggle('on', b.dataset.sort === s.sort);
   for (const b of document.querySelectorAll('#viewSeg button')) b.classList.toggle('on', b.dataset.view === s.view);
-  $('#sortSeg').classList.toggle('off', s.view === 'float'); // floating has its own order
-  hintSwipe.hidden = s.view === '3d';
+  extrasLook();
+  $('#sortSeg').classList.toggle('off', s.view === 'float' || s.view === 'mem'); // floating has its own order
+  hintSwipe.hidden = s.view === '3d' || s.view === 'mem';
 }
 
 function fillPanel(st) {
@@ -1221,10 +1293,13 @@ function takeState(st, rerender) {
   if (!st || !st.settings) return;
   const before = state.settings;
   state.settings = { ...before, ...st.settings, ...pending }; // a slider still moving beats the echo of its last step
+  if (st.works) state.works = st.works;
   applyLook();
   fillPanel(st);
   const s = state.settings;
-  if (rerender && (before.sort !== s.sort || before.view !== s.view || before.tileSize !== s.tileSize || before.hoverZoom !== s.hoverZoom || before.desktops !== s.desktops)) redraw();
+  if (rerender && (before.sort !== s.sort || before.view !== s.view || before.tileSize !== s.tileSize || before.hoverZoom !== s.hoverZoom || before.desktops !== s.desktops
+    || before.cleanDays !== s.cleanDays || EXTRAS.some((k) => !!before[k] !== !!s[k]))) redraw();
+  if (rerender && before.view !== s.view) enterView();
 }
 
 function setSetting(patch, now) {
@@ -1247,12 +1322,13 @@ function setSetting(patch, now) {
 for (const k of Object.keys(RANGES)) {
   $(`#s-${k}`).addEventListener('input', (e) => {
     setSetting({ [k]: Number(e.target.value) });
-    if (k === 'tileSize' || k === 'hoverZoom') render();
+    if (k === 'tileSize' || k === 'hoverZoom' || k === 'cleanDays') render();
   });
 }
 for (const k of TOGGLES) $(`#s-${k}`).addEventListener('change', (e) => {
   setSetting({ [k]: e.target.checked }, true);
   if (k === 'desktops') render();
+  if (EXTRAS.includes(k)) extraSwitched(k);
 });
 $('#s-openAtLogin').addEventListener('change', (e) => window.ws.setSettings({ openAtLogin: e.target.checked }));
 
@@ -1260,7 +1336,7 @@ $('#sortSeg').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   setSetting({ sort: b.dataset.sort }, true);
-  if (state.settings.view === 'float') setSetting({ view: 'grid' }, true);
+  if (['float', 'mem'].includes(state.settings.view)) setSetting({ view: 'grid' }, true);
   render();
 });
 $('#viewSeg').addEventListener('click', (e) => {
@@ -1268,6 +1344,9 @@ $('#viewSeg').addEventListener('click', (e) => {
   if (!b) return;
   setSetting({ view: b.dataset.view }, true);
   scroll.scrollTop = 0;
+  if (aside()) state.sel.clear();
+  snapReset();
+  enterView();
   render();
 });
 
@@ -1378,6 +1457,7 @@ window.addEventListener('keydown', (e) => {
   const cmd = e.metaKey;
   const hasSel = selectedIds().length > 0;
   const key = e.key.toLowerCase();
+  if (extrasKey(e, hasSel)) return;
 
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -1410,7 +1490,7 @@ window.addEventListener('keydown', (e) => {
     if (hasSel) return run('raise');
     const deep = state.settings.view === '3d';
     const first = content.querySelector(deep ? '.tile.front' : '.tile');
-    if (first && (deep || search.value)) window.ws.act('raise', [first.dataset.id]);
+    if (first && (deep || search.value)) goTo(first.dataset.id);
     return;
   }
 
@@ -1425,6 +1505,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (cmd && key === 'i') { e.preventDefault(); return run('invert'); }
   if (cmd && key === ',') { e.preventDefault(); return openSettings(true); }
+  if (state.settings.view === 'tabs' && cmd && ['g', 't', 'm'].includes(key)) return e.preventDefault(); // these are for windows
   if (cmd && key === 'g' && hasSel) { e.preventDefault(); return run('group'); }
   if (cmd && key === 't' && hasSel) { e.preventDefault(); return run('arrange'); }
   if (cmd && key === 'm' && hasSel) { e.preventDefault(); return run('minimize'); }
@@ -1485,6 +1566,7 @@ window.ws.onMode((m) => {
   enterTimer = setTimeout(() => document.body.classList.remove('entering'), 230);
 
   if (m.main !== false) search.focus();
+  extrasOpen();
   // new pictures wait until the opening has finished, so they cannot make it stutter
   refresh().then(() => setTimeout(loadThumbs, state.settings.motion ? 130 : 0));
 });
@@ -1493,6 +1575,7 @@ window.ws.onLeave(() => {
   document.body.classList.remove('shown');
   cancelDrag();
   swipeReset();
+  extrasLeave();
 });
 
 window.ws.onSettings((st) => takeState(st, true));

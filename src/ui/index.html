@@ -26,9 +26,12 @@
         <button data-view="float">Floating</button>
         <button data-view="3d">3D</button>
         <button data-view="list">List</button>
+        <button data-view="tabs" hidden>Tabs</button>
+        <button data-view="mem" hidden>Memory</button>
       </div>
 
       <div class="spacer"></div>
+      <button id="unused" hidden></button>
       <button id="dups" hidden></button>
       <button id="thumbsOn" hidden>Turn on window pictures</button>
       <div id="count"></div>
@@ -45,11 +48,14 @@
 
     <footer>
       <div id="hint">
-        <span><b>Drag</b> to select many</span>
+        <span class="pick"><b>Drag</b> to select many</span>
         <span><b>Click</b> to go to it</span>
-        <span><b>⌘ click</b> to pick several</span>
+        <span class="pick"><b>⌘ click</b> to pick several</span>
         <span id="hintSwipe"><b>Swipe a tile sideways</b> to close it</span>
-        <span><b>⌥ click</b> closes too</span>
+        <span class="pick"><b>⌥ click</b> closes too</span>
+        <span id="hintPeek" hidden><b>Hold Space</b> to peek</span>
+        <span id="hintSnap" hidden><b>Drag a window</b> to snap it</span>
+        <span id="hintMem" hidden><b>Quit</b> lets an app ask to save first</span>
         <span><b id="hk"></b> opens this</span>
       </div>
       <div id="actions" hidden>
@@ -59,11 +65,17 @@
         <button data-act="raise">Bring forward <kbd>↩</kbd></button>
         <button data-act="arrange">Side by side <kbd>⌘T</kbd></button>
         <button data-act="minimize">Minimize <kbd>⌘M</kbd></button>
+        <button data-act="pin" hidden>Pin <kbd>⌘P</kbd></button>
+        <button data-act="work" hidden>Save workspace</button>
         <button data-act="invert">Invert <kbd>⌘I</kbd></button>
         <button data-act="clear" class="quiet">Clear <kbd>Esc</kbd></button>
       </div>
     </footer>
   </div>
+
+  <div id="snap"></div>
+  <div id="toast"></div>
+  <div id="peek" hidden></div>
 
   <aside id="settings" hidden>
     <div class="shead">
@@ -90,6 +102,21 @@
     <label class="toggle"><span>Four-finger swipe up opens it</span><input type="checkbox" id="s-gesture"></label>
     <label class="toggle"><span>Show on every screen</span><input type="checkbox" id="s-allScreens"></label>
     <label class="toggle"><span>Start when I log in</span><input type="checkbox" id="s-openAtLogin"></label>
+
+    <h3>Extras</h3>
+    <p class="note first">New. Each one is off until you switch it on.</p>
+    <label class="toggle extra"><span>Undo close<small>⌘Z brings back the files, folders and tabs you just closed.</small></span><input type="checkbox" id="s-xUndo"></label>
+    <label class="toggle extra"><span>Workspaces<small>Save a set of windows, open it all again with one click.</small></span><input type="checkbox" id="s-xWork"></label>
+    <label class="toggle extra"><span>Groups survive a restart<small>They find their windows again when those are back.</small></span><input type="checkbox" id="s-xGroups"></label>
+    <label class="toggle extra"><span>Clean up<small>Points out windows you have not used for days. It starts counting when you switch it on.</small></span><input type="checkbox" id="s-xClean"></label>
+    <label class="field" id="cleanField" hidden><span>Unused after</span><output id="o-cleanDays"></output>
+      <input type="range" id="s-cleanDays" min="1" max="14" step="1"></label>
+    <label class="toggle extra"><span>Peek<small>Hold Space over a window to see it full size.</small></span><input type="checkbox" id="s-xPeek"></label>
+    <label class="toggle extra"><span>Search inside windows<small>Finds a window by the text in it. Read on this Mac, nothing is sent.</small></span><input type="checkbox" id="s-xText"></label>
+    <label class="toggle extra"><span>Snap layouts<small>Drag a window onto a half, third or quarter. The select box then starts from an empty spot.</small></span><input type="checkbox" id="s-xSnap"></label>
+    <label class="toggle extra"><span>Browser tabs<small>Adds a Tabs view for Chrome and Safari. macOS asks for your OK once.</small></span><input type="checkbox" id="s-xTabs"></label>
+    <label class="toggle extra"><span>Pin<small>A pinned window cannot be closed from here.</small></span><input type="checkbox" id="s-xPin"></label>
+    <label class="toggle extra"><span>Memory view<small>Shows which apps are heavy, with one click to quit them.</small></span><input type="checkbox" id="s-xMem"></label>
 
     <p class="note">Changes save by themselves.</p>
   </aside>
@@ -121,5 +148,6 @@
 </div>
 
 <script src="app.js"></script>
+<script src="extras.js"></script>
 </body>
 </html>

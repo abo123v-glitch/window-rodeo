@@ -9,10 +9,20 @@
 //   winctl raise    pid:wid ...
 //   winctl minimize pid:wid ...
 //   winctl frame    pid:wid:x:y:w:h ...
+//
+// Only used by the optional extras:
+//   winctl paths    pid:wid ...          file or folder each window shows
+//   winctl watch                         says which window is in front, whenever that changes
+//   winctl read     <dir> wid ...        text in the window pictures (on this Mac, nothing is sent)
+//   winctl memory                        memory per app, helpers included
+//   winctl quit     pid ...              asks an app to quit, as its own menu would
+//   winctl front    pid
+//   winctl automation <bundle id> [prompt]
 
 import AppKit
 import ApplicationServices
 import ImageIO
+import Vision
 
 @_silgen_name("_AXUIElementGetWindow") @discardableResult
 func _AXUIElementGetWindow(_ el: AXUIElement, _ wid: inout CGWindowID) -> AXError
@@ -270,7 +280,8 @@ func cmdList() {
     }
     // Every window id the system still knows, so a slow app's windows are not taken for closed ones.
     let known = cg.map { "\($1.pid):\($0)" }
-    emit(["trusted": true, "apps": results.compactMap { $0 }, "known": known, "displays": spaces.layout()])
+    let running = Dictionary(apps.map { ("\($0.processIdentifier)", $0.bundleURL?.path ?? "") }, uniquingKeysWith: { a, _ in a })
+    emit(["trusted": true, "apps": results.compactMap { $0 }, "known": known, "running": running, "displays": spaces.layout()])
 }
 
 struct Target { var pid: pid_t; var wid: CGWindowID; var rest: [Double] }
@@ -506,11 +517,7 @@ func cmdGesture() {
         start(ref, 0)
     }
     print("ready \(devices.count)"); fflush(stdout)
-    // Quit when the app that started us goes away.
-    Thread.detachNewThread {
-        while FileHandle.standardInput.availableData.count > 0 {}
-        exit(0)
-    }
+    quitWithParent()
     // A trackpad that connects later (Bluetooth) is not in our list. When the set changes, quit:
     // the app starts us again, and we begin with the right ones.
     if let idSym = dlsym(mt, "MTDeviceGetDeviceID") {
@@ -522,6 +529,135 @@ func cmdGesture() {
         Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in if ids(list()) != mine { exit(0) } }
     }
     CFRunLoopRun()
+}
+
+// MARK: - Extras
+
+/// Finder does not say which folder a window shows. The items in it do: look for one whose folder has the window's name.
+func finderFolder(_ win: AXUIElement) -> String? {
+    guard let title: String = attr(win, kAXTitleAttribute), !title.isEmpty else { return nil }
+    var left = 300
+    let ask = [kAXRoleAttribute, kAXURLAttribute, kAXChildrenAttribute, kAXIdentifierAttribute] as CFArray
+    let dull: Set<String> = [kAXToolbarRole, kAXScrollBarRole, kAXButtonRole, kAXStaticTextRole, kAXMenuButtonRole, kAXPopUpButtonRole]
+    func look(_ el: AXUIElement, _ depth: Int) -> String? {
+        left -= 1
+        var got: CFArray?
+        // all four answers in one trip; one by one takes five times as long
+        guard left >= 0, depth <= 10,
+              AXUIElementCopyMultipleAttributeValues(el, ask, AXCopyMultipleAttributeOptions(rawValue: 0), &got) == .success,
+              let v = got as? [Any], v.count == 4 else { return nil }
+        let role = v[0] as? String ?? ""
+        if dull.contains(role) || (role == kAXOutlineRole && (v[3] as? String) != "ListView") { return nil } // the second is the sidebar
+        if let url = v[1] as? URL, url.isFileURL {
+            let folder = url.deletingLastPathComponent()
+            return folder.lastPathComponent == title || FileManager.default.displayName(atPath: folder.path) == title ? folder.path : nil
+        }
+        for child in ((v[2] as? [AXUIElement]) ?? []).prefix(14) {
+            if let found = look(child, depth + 1) { return found }
+        }
+        return nil
+    }
+    return look(win, 0)
+}
+
+func cmdPaths(_ targets: [Target]) {
+    var out: [String: String] = [:]
+    let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier
+    for (t, el) in resolve(targets) {
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        if let doc: String = attr(el, kAXDocumentAttribute), let url = URL(string: doc), url.isFileURL {
+            out["\(t.pid):\(t.wid)"] = clean(url.path)
+        } else if t.pid == finder, let folder = finderFolder(el) {
+            out["\(t.pid):\(t.wid)"] = clean(folder)
+        }
+    }
+    emit(out)
+}
+
+/// Prints "front pid:wid" each time another window comes to the front.
+func cmdWatch() {
+    var last = ""
+    let look = {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard let win = axElement(ax, kAXFocusedWindowAttribute) else { return }
+        let wid = windowID(win)
+        let id = "\(app.processIdentifier):\(wid)"
+        if wid != 0, id != last { last = id; print("front \(id)"); fflush(stdout) }
+    }
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in look() }
+    let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in look() }
+    timer.tolerance = 3
+    look()
+    quitWithParent()
+    CFRunLoopRun()
+}
+
+/// Reads the text in the pictures, one line of JSON per window. Runs entirely on this Mac.
+func cmdRead(_ args: [String]) {
+    guard let dir = args.first else { emit(["error": "usage"]); return }
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) // whatever is on screen goes first
+    for wid in args.dropFirst().compactMap({ UInt32($0) }) {
+        autoreleasepool {
+            let ask = VNRecognizeTextRequest()
+            ask.recognitionLevel = .accurate
+            ask.usesLanguageCorrection = false
+            ask.recognitionLanguages = ["ar-SA", "en-US"]
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("\(wid).jpg")
+            guard (try? VNImageRequestHandler(url: url).perform([ask])) != nil else { return }
+            let text = (ask.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            emit(["wid": Int(wid), "text": clean(String(text.prefix(8000)))])
+        }
+    }
+}
+
+@_silgen_name("responsibility_get_pid_responsible_for_pid")
+func responsiblePid(_ pid: pid_t) -> pid_t
+
+func cmdMemory() {
+    var pids = [pid_t](repeating: 0, count: 16384)
+    let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+    var bytes: [pid_t: UInt64] = [:]
+    for pid in pids.prefix(max(0, n)) where pid > 0 {
+        var use = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &use) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        // a browser's pages and an app's helpers count for the app they belong to
+        if ok == 0 { bytes[responsiblePid(pid), default: 0] += use.ri_phys_footprint }
+    }
+    let rows: [[String: Any]] = NSWorkspace.shared.runningApplications.compactMap { app in
+        guard app.activationPolicy == .regular, let b = bytes[app.processIdentifier], b > 0 else { return nil }
+        return ["pid": Int(app.processIdentifier), "name": clean(app.localizedName ?? "App"),
+                "bundlePath": app.bundleURL?.path ?? "", "bundleId": app.bundleIdentifier ?? "", "bytes": Int(b)]
+    }
+    emit(["apps": rows])
+}
+
+func cmdQuit(_ pids: [String]) {
+    var done = 0
+    for p in pids.compactMap({ Int32($0) }) {
+        guard let app = NSRunningApplication(processIdentifier: p), app.activationPolicy == .regular,
+              app.bundleIdentifier != "com.apple.finder" else { continue }
+        if app.terminate() { done += 1 } // the polite way: an app with unsaved work still asks
+    }
+    emit(["ok": true, "done": done])
+}
+
+/// 0 = allowed, -1744 = macOS would ask, -1743 = refused, -600 = the app is not running
+func cmdAutomation(_ bundleId: String, prompt: Bool) {
+    guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty,
+          let desc = NSAppleEventDescriptor(bundleIdentifier: bundleId).aeDesc else { emit(["status": -600]); return }
+    emit(["status": Int(AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, prompt))])
+}
+
+/// Quit when the app that started us goes away.
+func quitWithParent() {
+    Thread.detachNewThread {
+        while FileHandle.standardInput.availableData.count > 0 {}
+        exit(0)
+    }
 }
 
 // MARK: - Main
@@ -547,13 +683,27 @@ case "thumbs":
     cmdThumbs(rest)
 case "gesture":
     cmdGesture()
-case "close", "raise", "minimize", "frame":
+case "watch":
+    cmdWatch()
+case "read":
+    cmdRead(rest)
+case "memory":
+    cmdMemory()
+case "quit":
+    cmdQuit(rest)
+case "front":
+    let app = rest.first.flatMap { Int32($0) }.flatMap { NSRunningApplication(processIdentifier: $0) }
+    emit(["ok": app?.activate() ?? false])
+case "automation":
+    cmdAutomation(rest.first ?? "", prompt: rest.dropFirst().first == "prompt")
+case "close", "raise", "minimize", "frame", "paths":
     guard AXIsProcessTrusted() else { emit(["ok": false, "trusted": false]); exit(1) }
     let targets = parseTargets(rest)
     switch cmd {
     case "close": cmdClose(targets)
     case "raise": cmdRaise(targets)
     case "minimize": cmdMinimize(targets)
+    case "paths": cmdPaths(targets)
     default: cmdFrame(targets)
     }
 default:
