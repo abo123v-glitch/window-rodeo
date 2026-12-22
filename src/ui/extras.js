@@ -28,8 +28,8 @@ function say(text, label, act) {
     b.addEventListener('click', () => { hush(); act(); });
     toast.append(b);
   }
-  // It can come up right under a pointer that rests there. The next click is then not meant for it:
-  // it lets clicks through until the pointer moves.
+  // It can come up right under a pointer that rests there, while one window after the other is closed with
+  // Option click. Those go on to the windows until the pointer moves; a plain click is meant for the message.
   if (!toast.classList.contains('on') || shy) {
     const r = toast.getBoundingClientRect(), [x, y] = pointer || [-99, -99];
     shy = x > r.left - 14 && x < r.right + 14 && y > r.top - 14 && y < r.bottom + 14 ? [x, y] : null;
@@ -73,6 +73,13 @@ for (const type of ['mousedown', 'mouseup', 'click']) {
     if (type === 'mousedown') {
       const { until, box } = shielded;
       blocked = performance.now() < until && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+      if (!blocked && shy && !e.altKey && toast.classList.contains('on') && within(toast, e)) {
+        blocked = true;
+        shy = null;
+        toast.classList.remove('shy');
+        const b = toast.querySelector('button');
+        if (b && e.button === 0 && within(b, e)) b.click();
+      }
     }
     if (!blocked || (type === 'click' && !e.detail)) return; // (a click made with the keyboard has no detail)
     e.preventDefault();
@@ -80,6 +87,8 @@ for (const type of ['mousedown', 'mouseup', 'click']) {
     if (type === 'click') blocked = false;
   }, true);
 }
+
+const within = (what, e) => { const r = what.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
 
 const short = (s) => (s.length > 42 ? `${s.slice(0, 40)}…` : s);
 

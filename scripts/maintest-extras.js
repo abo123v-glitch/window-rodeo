@@ -14,6 +14,7 @@ const spawned = [];
 const win = (wid, more) => ({ id: `1:${wid}`, wid, title: `t${wid}`, path: `/tmp/t${wid}`, z: wid, x: 10, y: 10, w: 500, h: 400, spaces: [1], onScreen: true, ...more });
 const gone = new Set();
 const extra = [];
+let listSlow = 0, noStart = 0; // how long the next list takes, once; how many times the picture helper cannot start
 cp.execFile = (bin, args, opt, cb) => {
   seen.push([path.basename(String(bin)), ...args]);
   // `open` is a stand-in too: the file comes back in a window with a new number
@@ -24,10 +25,13 @@ cp.execFile = (bin, args, opt, cb) => {
     list: { trusted: true, apps: [{ name: 'X', pid: 1, bundlePath: '/a', hidden: false, windows }], known: windows.map((w) => w.id).concat('9:9'), running: { 1: '/a' }, displays: [] },
     icons: {},
   }[args[0]] || { ok: true };
+  const slow = args[0] === 'list' && listSlow;
+  if (slow) listSlow = 0;
   if (args[0] === 'close') args.slice(1).forEach((id) => gone.add(id));
-  setTimeout(() => cb(null, JSON.stringify(out)), 20);
+  setTimeout(() => cb(null, JSON.stringify(out)), slow || 20);
 };
 cp.spawn = (bin, args) => {
+  if (args[0] === 'thumbs' && noStart-- > 0) throw new Error('could not start');
   const e = new EventEmitter();
   e.stdout = new EventEmitter();
   e.args = args;
@@ -103,6 +107,19 @@ app.whenReady().then(async () => {
       ok(`undo: a window ${what} returns to it${keep ? ', lasting groups on' : ''}`, [without, saved().map((g) => [g.id, g.members.join().replace(id, 'NEW')])], [others.length ? ['1:5'] : [], want]);
     }
   }
+  // a slow list, asked for before the window was back, must not take it out of its group again
+  for (const keep of [false, true]) {
+    extra.length = 0; extra.push(win(8, { path: file, title: 'letter.txt' })); ['1:8', '1:20', '1:21'].forEach((id) => gone.delete(id));
+    await js(`await ws.setSettings({xGroups:${keep}});await ws.list();await ws.saveGroups([{id:'g',name:'G',color:'#fff',members:['1:8']}]);await ws.list()`);
+    await js(`await ws.act('close',['1:8'])`); await wait(700); await js('await ws.list()');
+    const back = js(`await ws.x('undo')`); await wait(300);
+    const it = extra.pop(); // not there yet
+    listSlow = 900; const late = js(`await ws.setSettings({xGroups:${keep}});await ws.list()`); // (this makes it ask anew)
+    for (let i = 0; i < 40 && listSlow; i++) await wait(5);
+    extra.push(it);
+    await back; const inTime = saved().length; await late; await wait(1000);
+    ok(`undo: a slow list does not take it out of its group again${keep ? ', lasting groups on' : ''}`, [inTime, saved().map((g) => g.members.join())], [1, [it.id]]);
+  }
   // removed on purpose: it stays removed
   extra.length = 0; extra.push(win(8, { path: file, title: 'letter.txt' })); gone.delete('1:8');
   await js(`await ws.list();await ws.saveGroups([{id:'h',name:'H',color:'#fff',members:['1:5','1:8']}]);await ws.act('close',['1:8'])`); await wait(700);
@@ -112,6 +129,10 @@ app.whenReady().then(async () => {
   await open(); await wait(700);
   const readers = spawned.filter((p) => p.args[0] === 'read');
   ok('text: read after the pictures, one reader', [readers.length >= 1, readers.filter((p) => !p.dead).length <= 1], [true, true]);
+  { const n = () => spawned.filter((p) => p.args[0] === 'thumbs').length;
+    await wait(1600); noStart = 1; const failedOnce = await js('return (await ws.thumbs()).access'); const at = n(); noStart = 0;
+    await wait(1600); await js('await ws.thumbs()');
+    ok('pictures: a helper that could not start once does not stop the next', [failedOnce, n() > at], [true, true]); }
   await js(`await ws.setSettings({xMem:false,xText:false,xClean:false})`); await wait(200);
   ok('off again: back to the grid, watcher and reader stopped', [JSON.parse(fs.readFileSync(path.join(ud, 'settings.json'))).view, spawned.filter((p) => ['watch', 'read'].includes(p.args[0]) && !p.dead).length], ['grid', 0]);
   console.log(failed ? `${failed} FAILED` : 'extras in the main program: all passed');

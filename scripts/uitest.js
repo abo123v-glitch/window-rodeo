@@ -655,6 +655,24 @@ const tests = {
     await move(b[0] + 12, b[1]);
     return [[through, await js(`return !!document.elementFromPoint(${b}).closest('#toast')`)], [true, true]];
   },
+  'message: under a resting pointer, Option click goes on to the window, a plain click presses the button': async () => {
+    await open({ xUndo: true }, `ws.many(60);ws.answers.undo={n:1}`);
+    const tell = `closedAt=performance.now();ws.emit('x',{what:'undo',data:{n:1,title:'a',fresh:true}})`;
+    const b = await js(`${tell};const r=toast.querySelector('button').getBoundingClientRect();hush();return [r.left+r.width/2,r.top+r.height/2]`);
+    await wait(460); await move(...b); await js(tell); await wait(260);
+    await click(...b, { modifiers: alt }); await wait(40);
+    const first = [(await acts('close')).length, (await calls('x')).length];
+    await wait(300); await js(tell); await wait(30);
+    await click(...b); await wait(40);
+    return [[first, (await acts('close')).length, await calls('x'), await acts('raise')], [[1, 0], 1, [['undo', null]], []]];
+  },
+  'group: a double click on its cross removes only that group': async () => {
+    await open({});
+    await js(`state.groups=['g','h'].map((id,i)=>({id,name:'Same',color:'#fff',members:['1:'+(i+1)]}));renderChips()`);
+    const b = await js(`const r=document.querySelector('.chip .x').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`);
+    await move(...b); await click(...b); await wait(60); await click(...b, { clickCount: 2 });
+    return [await js('return state.groups.map(g=>g.id)'), ['h']];
+  },
   'memory: nothing is said about an app that did quit, and its row is no longer a way to it': async () => {
     await open({ xMem: true, view: 'mem' }, MEM);
     const b = await js(`const r=document.querySelectorAll('.memrow button')[0].getBoundingClientRect();return [r.left+20,r.top+10]`);

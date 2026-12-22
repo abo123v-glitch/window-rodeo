@@ -247,6 +247,7 @@ const saveGroups = (groups) => writeJson(groupsFile(), groups);
 // ---------- the optional extras (src/extras.js) ----------
 
 const ungrouped = new Set(); // groups that were removed on purpose
+let groupsNo = 0; // goes up with every change to the groups
 const extras = makeExtras({
   HELPER,
   helper,
@@ -268,6 +269,7 @@ const extras = makeExtras({
       else if (!ungrouped.has(g.id)) groups.push({ ...g, members: [id] }); // it was the only one in it
     }
     if (settings.xGroups) groups = extras.describe(groups);
+    groupsNo++;
     saveGroups(groups);
     listCache.promise = null;
     broadcast('groups', groups);
@@ -567,6 +569,7 @@ async function buildList() {
     await loadIcons(d.apps);
     return { trusted: true, apps: d.apps, groups: d.groups || [], desktops: nameDesktops(d.displays || []) };
   }
+  const groupsThen = groupsNo;
   const data = await helper(['list']);
   if (data.error) {
     listCache.promise = null; // a scan that failed is not an answer: let the next request try again
@@ -597,13 +600,13 @@ async function buildList() {
   if (settings.xGroups) {
     const before = JSON.stringify(groups);
     const kept = await extras.onList(data, groups);
-    const now = loadGroups();
-    if (JSON.stringify(now) !== before) groups = now; // a group was made meanwhile: that is newer
+    // changed since this list was asked for? Then that is newer, and may hold windows this list does not know yet
+    if (groupsNo !== groupsThen) groups = loadGroups();
     else {
       if (JSON.stringify(kept) !== before) saveGroups(kept);
       groups = kept;
     }
-  } else if (data.known && data.known.length) {
+  } else if (data.known && data.known.length && groupsNo === groupsThen) {
     const kept = groups
       .map((g) => ({ ...g, members: g.members.filter((id) => known.has(id) || id.startsWith('gone:')) })) // (those wait for a restart, see extras.js)
       .filter((g) => g.members.length);
@@ -717,6 +720,7 @@ ipcMain.handle('groups:save', (e, groups) => {
   if (!Array.isArray(groups)) return false;
   for (const g of loadGroups()) if (!groups.some((o) => o && o.id === g.id)) ungrouped.add(g.id);
   if (settings.xGroups) groups = extras.describe(groups);
+  groupsNo++;
   saveGroups(groups);
   listCache.promise = null;
   broadcast('groups', groups, BrowserWindow.fromWebContents(e.sender));
@@ -753,7 +757,8 @@ async function captureThumbs() {
 /** Take pictures of these windows and pass each one on to the overlay as soon as it is there. One run at a time. */
 let shooting = Promise.resolve();
 function shoot(dir, width, wids) {
-  const run = shooting.then(() => shootNow(dir, width, wids));
+  // a helper that could not start costs this one round, not all that follow
+  const run = shooting.then(() => shootNow(dir, width, wids)).catch(() => ({ access: true, dir, fresh: [] }));
   shooting = run;
   return run;
 }

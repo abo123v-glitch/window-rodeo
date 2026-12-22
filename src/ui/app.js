@@ -717,7 +717,7 @@ function renderChips() {
     x.title = 'Remove this group (windows stay open)';
     x.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (xOn('xWork')) shield(chips); // the next chip moves up into its place
+      shield(chips); // the next chip moves up into its place
       state.groups = state.groups.filter((o) => o.id !== g.id);
       if (state.filterGroup === g.id) state.filterGroup = null;
       window.ws.saveGroups(state.groups);
