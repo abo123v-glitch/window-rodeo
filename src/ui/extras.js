@@ -28,6 +28,13 @@ function say(text, label, act) {
     b.addEventListener('click', () => { hush(); act(); });
     toast.append(b);
   }
+  // It can come up right under a pointer that rests there. The next click is then not meant for it:
+  // it lets clicks through until the pointer moves.
+  if (!toast.classList.contains('on') || shy) {
+    const r = toast.getBoundingClientRect(), [x, y] = pointer || [-99, -99];
+    shy = x > r.left - 14 && x < r.right + 14 && y > r.top - 14 && y < r.bottom + 14 ? [x, y] : null;
+    toast.classList.toggle('shy', !!shy);
+  }
   toast.classList.add('on');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hush, label ? 7000 : 3200);
@@ -35,9 +42,15 @@ function say(text, label, act) {
 
 function hush() {
   clearTimeout(toastTimer);
-  if (toast.classList.contains('on')) shield(toast);
+  if (toast.classList.contains('on') && !shy) shield(toast);
   toast.classList.remove('on');
 }
+let shy = null; // where the pointer rested when the message came up
+window.addEventListener('mousemove', (e) => {
+  if (!shy || Math.hypot(e.clientX - shy[0], e.clientY - shy[1]) < 8) return;
+  shy = null;
+  toast.classList.remove('shy');
+}, true);
 // it does not run out while someone is about to press it
 toast.addEventListener('mouseenter', () => clearTimeout(toastTimer));
 toast.addEventListener('mouseleave', () => { if (toast.classList.contains('on')) toastTimer = setTimeout(hush, 2500); });
@@ -198,10 +211,11 @@ function withoutPinned(ids) {
 // ---------- peek ----------
 
 const peekEl = $('#peek');
-const peek = { wid: 0, id: '', back: '', timer: 0 };
+const peek = { wid: 0, id: '', back: '', timer: 0, go: '' }; // go: the window to go to once Space is let go
 
 function peekStart() {
   if (peek.wid || aside()) return;
+  peek.go = '';
   const t = state.settings.view === '3d' ? content.querySelector('.tile.front') : tileAtPointer();
   const it = t && findWindow(t.dataset.id);
   if (!it) return;
@@ -263,12 +277,18 @@ function peekEnd() {
 peekEl.addEventListener('mousedown', (e) => {
   e.preventDefault();
   if (e.button !== 0 || !peek.wid) return;
-  const { id } = peek;
+  // not yet: Space is still down, and would go on typing spaces into that window
+  peek.go = peek.id;
   peekEnd();
-  goTo(id);
 });
-window.addEventListener('keyup', (e) => { if (e.code === 'Space') peekEnd(); });
-window.addEventListener('blur', peekEnd);
+window.addEventListener('keyup', (e) => {
+  if (e.code !== 'Space') return;
+  const { go } = peek;
+  peek.go = '';
+  peekEnd();
+  if (go && live()) goTo(go);
+});
+window.addEventListener('blur', () => { peek.go = ''; peekEnd(); });
 
 // ---------- snap layouts ----------
 
@@ -421,7 +441,7 @@ async function loadTabs() {
   const alive = new Set(apps.flatMap((a) => a.windows.map((w) => w.id)));
   for (const id of [...state.sel]) if (isTab(id) && !alive.has(id)) state.sel.delete(id);
   for (const id of tileCache.keys()) if (isTab(id) && !alive.has(id)) tileCache.delete(id);
-  redraw();
+  redrawFound();
 }
 
 async function closeTabs(ids) {
@@ -501,6 +521,7 @@ function paintMem() {
     row.querySelector('.n').textContent = a.gone ? '' : a.windows === 1 ? '1 window' : a.windows ? `${a.windows} windows` : '';
     row.querySelector('.bar i').style.width = `${(a.gone ? 0 : Math.max(1, (a.bytes / most) * 100)).toFixed(1)}%`;
     row.classList.toggle('heavy', !!state.mem.total && a.bytes > state.mem.total / 8);
+    row.dataset.gone = a.gone ? 'yes' : '';
     row.classList.toggle('leaving', quitting.has(a.pid) || !!a.gone);
     const b = row.querySelector('button');
     b.hidden = !!a.fixed;
@@ -535,9 +556,12 @@ async function quitApp(a) {
   await window.ws.x('quit', a.pid);
   setTimeout(loadMem, 900);
   // still there after a while: it is asking something, or needs longer
-  setTimeout(() => {
+  setTimeout(async () => {
+    if (quitting.get(a.pid) !== mark) return;
+    const now = await window.ws.x('memory');
     if (quitting.get(a.pid) !== mark) return;
     quitting.delete(a.pid);
+    if (!(now.apps || []).some((b) => b.pid === a.pid)) return void loadMem();
     paintMem();
     if (live()) say(`${a.name} is still open. It may be asking you something.`, 'Show it', () => window.ws.x('front', a.pid));
   }, 5000);
@@ -603,6 +627,7 @@ function extrasOpen() {
 }
 
 function extrasLeave() {
+  peek.go = '';
   clearTimeout(memTimer);
   hush();
   peekEnd();
@@ -671,8 +696,15 @@ const heard = {
     if (state.query && live()) heardTexts();
   },
 };
+let firstMovedAt = -1e9; // when another match took the first place by itself
+const firstTile = () => { const t = content.querySelector('.tile'); return t ? t.dataset.id : ''; };
+function redrawFound() {
+  const before = firstTile();
+  redraw();
+  if (before && firstTile() !== before) firstMovedAt = performance.now();
+}
 function heardTexts() {
   clearTimeout(textsSoon);
-  textsSoon = setTimeout(() => { if (live() && state.query && !aside()) redraw(); }, 120);
+  textsSoon = setTimeout(() => { if (live() && state.query && !aside()) redrawFound(); }, 120);
 }
 window.ws.onX(({ what, data }) => { if (heard[what]) heard[what](data); });

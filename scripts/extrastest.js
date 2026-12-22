@@ -8,10 +8,10 @@ const os = require('os');
 const path = require('path');
 
 const ran = []; // every program that was started, with its arguments
-let osaAnswer = () => '[]';
+let osaAnswer = () => '[]', osaSlow = 5;
 cp.execFile = (bin, args, opts, cb) => {
   ran.push([bin, ...args]);
-  setTimeout(() => cb(null, bin.endsWith('osascript') ? osaAnswer(args) : ''), 5);
+  setTimeout(() => cb(null, bin.endsWith('osascript') ? osaAnswer(args) : ''), osaSlow);
 };
 const spawned = [];
 cp.spawn = (bin, args) => {
@@ -54,6 +54,7 @@ function setup(on = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsextras-')
     writeJson: (f, d) => fs.writeFileSync(f, JSON.stringify(d)), dataFile: (n) => path.join(dir, n),
     freshList: async () => { const d = t.data(); await t.x.onList(d, []); return d; },
     thumbDir: () => dir, icons: async () => {}, onScreen: ([x]) => x < 5000, hide: () => t.sent.push(['hide']),
+    groupsOf: (id) => (t.groups || []).filter((g) => g.members.includes(id)).map((g) => ({ id: g.id })), regroup: (id, from) => t.sent.push(['regroup', id, from]),
   });
   return t;
 }
@@ -217,6 +218,39 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
   // ---------- clean up ----------
   {
     const t = setup({ xClean: true });
+    t.apps = [{ name: 'N', pid: 2, bundlePath: NOTES, windows: [win('2:9', 'a')] }];
+    t.x.apply(); await t.x.onList(t.data(), []);
+    t.settings.xClean = false; t.x.apply();
+    const six = 6 * 864e5, f = file(t, 'used.json');
+    fs.writeFileSync(path.join(t.dir, 'used.json'), JSON.stringify({ ...f, seen: f.seen - six, at: { '2:9': f.at['2:9'] - six - 2 * 864e5 } }));
+    t.settings.xClean = true; t.x.apply();
+    const again = t.data(); await t.x.onList(again, []);
+    ok('clean up: days on which it was off do not count, those before do', again.apps[0].windows[0].idle, 2);
+    const u = setup({ xClean: true }, t.dir); u.apps = t.apps; u.x.apply();
+    const quit = u.data(); await u.x.onList(quit, []);
+    ok('clean up: a quick restart of WindowSweep changes nothing', quit.apps[0].windows[0].idle, 2);
+    t.x.stop(); u.x.stop();
+  }
+  {
+    const t = setup({ xPin: true, xClean: true });
+    t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:5', 'Docs')] }];
+    t.folders = { '1:5': '/a/Docs' };
+    await t.x.onList(t.data(), []); await t.x.run('pin', { ids: ['1:5'], on: true }); t.x.opened();
+    const one = t.data(), two = t.data();
+    await Promise.all([t.x.onList(one, []), t.x.onList(two, [])]);
+    ok('lists: two at once both get their marks', [one, two].map((d) => [d.apps[0].windows[0].pinned, d.apps[0].windows[0].idle]), [[true, 0], [true, 0]]);
+  }
+  {
+    const t = setup({ xUndo: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grp-'));
+    t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:5', path.basename(dir), { path: dir })] }]; t.groups = [{ id: 'g', members: ['1:5'] }];
+    await t.x.onList(t.data(), []);
+    const b = await t.x.beforeClose(['1:5']); t.apps[0].windows = []; t.x.afterClose(b); await wait(520);
+    const back = t.x.run('undo'); await wait(100); t.apps[0].windows = [win('1:8', path.basename(dir), { path: dir })]; await back; await wait(600);
+    ok('undo: a window that comes back returns to its group', t.sent.filter((s) => s[0] === 'regroup'), [['regroup', '1:8', [{ id: 'g' }]]]);
+  }
+  {
+    const t = setup({ xClean: true });
     t.apps = [{ name: 'N', pid: 2, bundlePath: NOTES, windows: [win('2:9', 'a'), win('2:10', 'b')] }];
     await t.x.onList(t.data(), []);
     const used = file(t, 'used.json'); used.at['2:9'] -= 5 * 864e5; used.at['2:10'] -= 5 * 864e5; used.at['7:7'] = 1;
@@ -290,6 +324,13 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     { const f3 = ran.length; await t.x.run('tabsClose', [JSON.stringify([CH, 'secret', '9', 'https://a/9'])]); await t.x.run('undo');
       ok('tabs: a private page is not opened again outside its private window', opened(f3).some((o) => o.includes('https://a/9')), false); }
     t.settings.xPin = false;
+    { // a browser window with two tabs, pinned, and both tabs closed faster than the browser answers
+      let left = ['1', '2']; const before = osaAnswer; osaSlow = 60;
+      osaAnswer = (a) => { if (a[6] === 'close') { const p = JSON.parse(a[7]); left = left.filter((x) => !p.some((r) => r[1] === x)); return JSON.stringify(p.map((_, i) => [i, false])); } return JSON.stringify(left.map((x) => ['w9', x, 'n', 'https://z/' + x])); };
+      const id = (x) => JSON.stringify([CH, 'w9', x, 'https://z/' + x]); const was = t.settings.xPin; t.settings.xPin = true;
+      const both = await Promise.all([t.x.run('tabsClose', [id('1')]), t.x.run('tabsClose', [id('2')])]);
+      ok('tabs: two quick closes still leave a pinned window its last tab', [both.map((r) => [r.done, r.kept]), left], [[[1, 0], [0, 1]], ['2']]);
+      osaAnswer = before; osaSlow = 5; t.settings.xPin = was; }
     { const many = Array.from({ length: 45 }, (_, i) => JSON.stringify([CH, 'w3', String(i), `https://m/${i}`])); const f4 = ran.length;
       const r = await t.x.run('tabsClose', many);
       ok('tabs: many are closed a few at a time', [r.done, ran.slice(f4).filter((x) => x[7] === 'close').length], [45, 3]); }

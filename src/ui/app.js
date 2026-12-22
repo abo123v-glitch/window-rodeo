@@ -717,6 +717,7 @@ function renderChips() {
     x.title = 'Remove this group (windows stay open)';
     x.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (xOn('xWork')) shield(chips); // the next chip moves up into its place
       state.groups = state.groups.filter((o) => o.id !== g.id);
       if (state.filterGroup === g.id) state.filterGroup = null;
       window.ws.saveGroups(state.groups);
@@ -1079,7 +1080,7 @@ window.addEventListener('mouseup', (e) => {
     }
     return;
   }
-  if (d.row && !d.far) return window.ws.x('front', Number(d.row.dataset.pid));
+  if (d.row && !d.far) return d.row.dataset.gone ? undefined : window.ws.x('front', Number(d.row.dataset.pid));
   if (!d.tile || d.far) return; // pressed, moved away, let go: not a click
   const id = d.tile.dataset.id;
   if (d.alt || e.altKey) {
@@ -1496,6 +1497,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     if (hasSel) return run('raise');
+    if (performance.now() - firstMovedAt < 400) return; // meant for the match that was first until just now
     const deep = state.settings.view === '3d';
     const first = content.querySelector(deep ? '.tile.front' : '.tile');
     if (first && (deep || search.value)) goTo(first.dataset.id);

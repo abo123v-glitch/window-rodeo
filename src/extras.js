@@ -64,7 +64,7 @@ const TABS_JXA = `function run(argv) {
   return JSON.stringify(done);
 }`;
 
-module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshList, thumbDir, icons, hide, onScreen }) => {
+module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshList, thumbDir, icons, hide, onScreen, groupsOf = () => [], regroup = () => {} }) => {
   /** What was saved, or `empty` when there is nothing or it does not have the same shape. */
   const load = (name, empty) => {
     const kind = (v) => (Array.isArray(v) ? 'list' : v === null ? 'null' : typeof v);
@@ -215,7 +215,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   // ---------- clean up: when was each window last used ----------
 
   let watcher = null;
-  let used = null; // { boot, at: { window id: time } }
+  let used = null; // { boot, at: { window id: time }, seen: until when this was watched }
   let front = '';
   let usedDirty = false;
   const usage = () => {
@@ -224,7 +224,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     return used.at;
   };
   const saveUsage = () => {
-    if (usedDirty && used) writeJson(dataFile('used.json'), used);
+    if (usedDirty && used) writeJson(dataFile('used.json'), { ...used, seen: Date.now() });
     usedDirty = false;
   };
 
@@ -233,10 +233,17 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     if (!on) {
       const p = watcher;
       watcher = null;
+      usedDirty = true;
       saveUsage();
+      used = null;
+      front = '';
       p.kill();
       return;
     }
+    // Days on which nobody watched do not count: the windows may well have been used then.
+    const known = usage(), now = Date.now(), gap = now - (used.seen || now);
+    if (gap > 60000) for (const id of Object.keys(known)) known[id] = Math.min(now, known[id] + gap);
+    delete used.seen;
     const p = watcher = spawn(HELPER, ['watch'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let buf = '';
     p.stdout.on('data', (d) => {
@@ -270,7 +277,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     if (!settings().xUndo) return null;
     const rows = ids.map((id) => last.get(id)).filter((r) => r && !BROWSERS[r.a.bundleId]);
     const paths = await folders(rows);
-    const items = rows.map((r) => ({ id: r.w.id, ...asItem(r, paths) })).filter((it) => it.path);
+    const items = rows.map((r) => ({ id: r.w.id, ...asItem(r, paths), groups: groupsOf(r.w.id) })).filter((it) => it.path);
     return items.length ? { items, gone: [] } : null;
   }
 
@@ -318,6 +325,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   async function reopen(items, quietly) {
     const list = await freshList();
     const before = new Set((list.apps || []).flatMap((a) => a.windows.map((w) => w.id)));
+    const fits = (it) => !!it.rect && onScreen(it.rect);
     let missing = 0;
     const wait = [];
     for (const it of items) {
@@ -325,7 +333,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
       const what = it.url || it.path;
       const ok = await open([...(quietly ? ['-g'] : []), '-a', it.app, ...(what ? [what] : [])]);
       if (!ok) missing++;
-      else if (it.rect && what && !it.url && onScreen(it.rect)) wait.push(it);
+      else if (what && !it.url && (fits(it) || (it.groups || []).length)) wait.push(it);
     }
     for (const ms of [500, 900, 1600]) {
       if (!wait.length) break;
@@ -339,7 +347,8 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
         fresh.splice(fresh.indexOf(hit), 1);
         before.add(hit.w.id);
         wait.splice(wait.indexOf(it), 1);
-        frames.push([hit.w.id, ...it.rect].join(':'));
+        if (fits(it)) frames.push([hit.w.id, ...it.rect].join(':')); // its screen may be gone
+        if (it.groups && it.groups.length) regroup(hit.w.id, it.groups);
       }
       if (frames.length) await helper(['frame', ...frames]);
       send('refresh');
@@ -485,6 +494,14 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     return { apps: out, ask, refused, none: !found.length };
   }
 
+  // One after the other: whether a tab is the last one of its window is only known once the close before is done.
+  let tabsTurn = Promise.resolve();
+  function tabsClose(ids) {
+    const mine = tabsTurn.then(() => tabsDo('close', ids));
+    tabsTurn = mine.catch(() => {});
+    return mine;
+  }
+
   async function tabsDo(what, ids) {
     const by = new Map();
     for (const id of ids) {
@@ -545,6 +562,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   /** Runs on every fresh list. With all extras off it only remembers the list. */
   async function onList(data, groups) {
     const s = settings();
+    const rows = data.apps.flatMap((a) => a.windows); // not `last`: a newer list may come in while this one waits
     last = new Map(data.apps.flatMap((a) => a.windows.map((w) => [w.id, { a, w }])));
     for (const id of folderOf.keys()) if (!last.has(id)) folderOf.delete(id);
     if (s.xGroups) groups = await keep(groups, data);
@@ -556,14 +574,14 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
         pins = kept;
         writeJson(dataFile('pins.json'), pins);
       }
-      for (const { w } of last.values()) w.pinned = pins.members.includes(w.id);
+      for (const w of rows) w.pinned = pins.members.includes(w.id);
     }
     if (s.xClean) {
-      const at = usage(), now = Date.now(), alive = new Set([...(data.known || []), ...last.keys()]);
+      const at = usage(), now = Date.now(), alive = new Set([...(data.known || []), ...rows.map((w) => w.id)]);
       if (front) at[front] = now;
-      for (const id of last.keys()) if (!at[id]) at[id] = now; // the count starts when a window is first seen
+      for (const { id } of rows) if (!at[id]) at[id] = now; // the count starts when a window is first seen
       if (alive.size) for (const id of Object.keys(at)) if (!alive.has(id)) delete at[id];
-      for (const { w } of last.values()) w.idle = Math.floor((now - at[w.id]) / DAY);
+      for (const w of rows) w.idle = Math.floor((now - at[w.id]) / DAY);
       usedDirty = true;
       saveUsage();
     }
@@ -605,7 +623,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     pin: ['xPin', ({ ids, on }) => setPins(ids.filter((id) => /^\d+:\d+$/.test(id)), !!on)],
     tabs: ['xTabs', tabs],
     tabsGo: ['xTabs', (ids) => { hide(); return tabsDo('go', ids.slice(0, 1)); }],
-    tabsClose: ['xTabs', (ids) => tabsDo('close', ids)],
+    tabsClose: ['xTabs', tabsClose],
     memory: ['xMem', memory],
     quit: ['xMem', async (pid) => {
       if (!Number.isInteger(pid)) return { done: 0 };

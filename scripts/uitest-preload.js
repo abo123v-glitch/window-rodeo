@@ -72,10 +72,11 @@ const ws = {
   grantScreen: async () => {},
   grant: async () => {},
   setSettings: async (p) => {
-    Object.assign(ws.settings, p);
+    const mine = ws.settings;
+    Object.assign(mine, p);
     const st = { settings: { ...ws.settings }, works: ws.settings.xWork ? ws.works : [], hotkey: '⌃⌘W', hotkeyOk: true, canBlur: true };
     await new Promise((r) => setTimeout(r, 5));
-    ws.emit('settings', structuredClone(st));
+    if (ws.settings === mine) ws.emit('settings', structuredClone(st)); // not into the next test
     return st;
   },
   onMode: listen('mode'), onLeave: listen('leave'), onSettings: listen('settings'), onGroups: listen('groups'), onThumbs: listen('thumbs'), onX: listen('x'),

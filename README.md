@@ -118,8 +118,8 @@ Open **Settings** and scroll to **Extras**. Each has its own switch, and one tha
 
 | Extra | What it does |
 |---|---|
-| **Undo close** | <kbd>⌘</kbd><kbd>Z</kbd> brings back the files, folders and browser tabs you just closed, where they were |
-| **Workspaces** | Save a set of windows under a name, and open it all again with one click |
+| **Undo close** | <kbd>⌘</kbd><kbd>Z</kbd> brings back the files, folders and browser tabs you just closed. Files and folders open where they were |
+| **Workspaces** | Save a set of windows under a name. One click opens its files, folders and apps again |
 | **Groups survive a restart** | A group finds its windows again when their app, or your Mac, comes back |
 | **Clean up** | Points out windows you haven't used for days, and picks them all in one click |
 | **Peek** | Hold <kbd>Space</kbd> over a window to see it full size |
@@ -238,6 +238,7 @@ The extras keep to that too. The text in your windows is read by macOS on your o
 - **Browser tabs need one more permission.** The first time, the Tabs view shows an **Allow** button and macOS asks if WindowSweep may control that browser. It is only used to list, open and close tabs.
 - **Search inside windows warms up once.** The first time, macOS prepares its text reader, which can take half a minute. After that it is quick.
 - **Undo close brings back files, folders and tabs.** A window without a file behind it, such as a chat, cannot be opened again from outside.
+- **A workspace remembers files, folders and apps.** For a browser window, or a window without a file, it brings an open window of that app forward, or starts the app.
 - **Rebuilding resets permissions** unless the build finds a local signing certificate at `~/Library/Application Support/WindowSweepSigning/ws.keychain-db`. With one, macOS keeps the permissions across rebuilds.
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>

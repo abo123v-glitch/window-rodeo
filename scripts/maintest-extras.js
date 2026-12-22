@@ -2,7 +2,7 @@
 // Invisible, takes no focus, and every answer about windows is made up: nothing real is touched.
 // Run: npm run test:main
 process.on('uncaughtException', (e) => { console.log('FAIL uncaught', e.stack); process.exit(1); });
-process.on('unhandledRejection', (e) => console.log('FAIL rejection', e && e.stack));
+process.on('unhandledRejection', (e) => { console.log('FAIL rejection', e && e.stack); process.exit(1); });
 const cp = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -13,9 +13,12 @@ const seen = [];
 const spawned = [];
 const win = (wid, more) => ({ id: `1:${wid}`, wid, title: `t${wid}`, path: `/tmp/t${wid}`, z: wid, x: 10, y: 10, w: 500, h: 400, spaces: [1], onScreen: true, ...more });
 const gone = new Set();
+const extra = [];
 cp.execFile = (bin, args, opt, cb) => {
   seen.push([path.basename(String(bin)), ...args]);
-  const windows = [5, 6, 7].map((n) => win(n)).filter((w) => !gone.has(w.id));
+  // `open` is a stand-in too: the file comes back in a window with a new number
+  if (path.basename(String(bin)) === 'open') { const f = args[args.length - 1]; extra.push(win(extra.length + 20, { path: f, title: path.basename(f) })); }
+  const windows = [5, 6, 7].map((n) => win(n)).concat(extra).filter((w) => !gone.has(w.id));
   const out = {
     trust: { trusted: true },
     list: { trusted: true, apps: [{ name: 'X', pid: 1, bundlePath: '/a', hidden: false, windows }], known: windows.map((w) => w.id).concat('9:9'), running: { 1: '/a' }, displays: [] },
@@ -58,7 +61,7 @@ require('../src/main.js');
 app.whenReady().then(async () => {
   await wait(1500);
   const page = () => BrowserWindow.getAllWindows().find((w) => w.isVisible());
-  const js = (c) => page().webContents.executeJavaScript(`(async()=>{${c}})()`);
+  const js = async (c) => (page() || BrowserWindow.getAllWindows()[0]).webContents.executeJavaScript(`(async()=>{${c}})()`);
   const open = async () => { if (!page()) { hot(); await wait(600); } };
   const helperSaw = (from) => seen.slice(from).filter((s) => s[0] === 'winctl').map((s) => s[1]);
 
@@ -86,6 +89,25 @@ app.whenReady().then(async () => {
   const f = seen.slice(from).find((s) => s[1] === 'frame').slice(2).map((s) => s.split(':').slice(2).map(Number));
   ok('snap: two halves, a gap between, inside the screen', [f.length, f[0][0] - a.x, f[1][0] - f[0][0] - f[0][2], a.x + a.width - f[1][0] - f[1][2], f[0][3]], [2, 8, 8, 8, a.height - 16]);
   await wait(500);
+
+  const file = path.join(ud, 'letter.txt'); fs.writeFileSync(file, 'x');
+  const saved = () => JSON.parse(fs.readFileSync(path.join(ud, 'groups.json')));
+  for (const [what, others, want] of [['in a group with others', ['1:5'], [['g', '1:5,NEW']]], ['alone in its group', [], [['g', 'NEW']]]]) {
+    for (const keep of [false, true]) {
+      extra.length = 0; extra.push(win(8, { path: file, title: 'letter.txt' })); gone.delete('1:8'); gone.delete('1:20'); gone.delete('1:21');
+      await js(`await ws.setSettings({xGroups:${keep}});await ws.list();await ws.saveGroups([{id:'g',name:'G',color:'#fff',members:${JSON.stringify([...others, '1:8'])}}]);await ws.list()`);
+      await js(`await ws.act('close',['1:8'])`); await wait(700); await js('await ws.list()');
+      const without = saved().map((g) => g.members.join());
+      await js(`await ws.x('undo')`); await wait(300); await js('await ws.list()');
+      const id = extra[extra.length - 1].id;
+      ok(`undo: a window ${what} returns to it${keep ? ', lasting groups on' : ''}`, [without, saved().map((g) => [g.id, g.members.join().replace(id, 'NEW')])], [others.length ? ['1:5'] : [], want]);
+    }
+  }
+  // removed on purpose: it stays removed
+  extra.length = 0; extra.push(win(8, { path: file, title: 'letter.txt' })); gone.delete('1:8');
+  await js(`await ws.list();await ws.saveGroups([{id:'h',name:'H',color:'#fff',members:['1:5','1:8']}]);await ws.act('close',['1:8'])`); await wait(700);
+  await js(`await ws.saveGroups([]);await ws.x('undo')`); await wait(300);
+  ok('undo: a group that was removed on purpose stays removed', saved(), []);
 
   await open(); await wait(700);
   const readers = spawned.filter((p) => p.args[0] === 'read');

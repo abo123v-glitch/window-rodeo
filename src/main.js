@@ -246,6 +246,7 @@ const saveGroups = (groups) => writeJson(groupsFile(), groups);
 
 // ---------- the optional extras (src/extras.js) ----------
 
+const ungrouped = new Set(); // groups that were removed on purpose
 const extras = makeExtras({
   HELPER,
   helper,
@@ -257,6 +258,20 @@ const extras = makeExtras({
   thumbDir,
   icons: loadIcons,
   hide: () => hideOverlay(false, CATCH_MS),
+  groupsOf: (id) => loadGroups().filter((g) => g.members.includes(id)).map(({ id: gid, name, color }) => ({ id: gid, name, color })),
+  // a window that was closed and brought back has a new id
+  regroup: (id, from) => {
+    let groups = loadGroups();
+    for (const g of from) {
+      const at = groups.find((o) => o.id === g.id);
+      if (at) at.members = [...at.members.filter((m) => m !== id), id];
+      else if (!ungrouped.has(g.id)) groups.push({ ...g, members: [id] }); // it was the only one in it
+    }
+    if (settings.xGroups) groups = extras.describe(groups);
+    saveGroups(groups);
+    listCache.promise = null;
+    broadcast('groups', groups);
+  },
   onScreen: ([x, y, w, h]) => screen.getAllDisplays().some(({ workArea: a }) => // enough of it to grab
     Math.min(x + w, a.x + a.width) - Math.max(x, a.x) > 80 && y >= a.y - 5 && y < a.y + a.height - 40 && h > 0),
 });
@@ -700,6 +715,7 @@ ipcMain.handle('tabs:grant', async (_e, bundleId) => {
 
 ipcMain.handle('groups:save', (e, groups) => {
   if (!Array.isArray(groups)) return false;
+  for (const g of loadGroups()) if (!groups.some((o) => o && o.id === g.id)) ungrouped.add(g.id);
   if (settings.xGroups) groups = extras.describe(groups);
   saveGroups(groups);
   listCache.promise = null;

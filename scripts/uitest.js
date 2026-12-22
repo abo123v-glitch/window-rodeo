@@ -14,7 +14,8 @@ let win;
 const js = (code) => win.webContents.executeJavaScript(`(async()=>{${code}})()`);
 const mouse = (type, x, y, more = {}) => win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1, ...more });
 const key = (type, keyCode, modifiers = []) => win.webContents.sendInputEvent({ type, keyCode, modifiers });
-const move = async (x, y, more) => { mouse('mouseMove', x, y, more); await wait(20); };
+// a move is handed to the page with its next frame, a key at once: wait for the frame, or the key comes first
+const move = async (x, y, more) => { mouse('mouseMove', x, y, more); await js('return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))'); await wait(4); };
 const click = async (x, y, more = {}) => { mouse('mouseDown', x, y, more); mouse('mouseUp', x, y, more); await wait(30); };
 const press = async (k, m = []) => { key('keyDown', k, m); if ((k.length === 1 || k === 'Space') && !m.length) key('char', k === 'Space' ? ' ' : k); key('keyUp', k, m); await wait(25); };
 const type = async (t) => { for (const c of t) await press(c); };
@@ -627,6 +628,54 @@ const tests = {
     const right = await js(`return [$('#gear').getBoundingClientRect().right<=innerWidth-8, $('#dups').hidden, $('#unused').hidden, $('#thumbsOn').hidden]`);
     win.setContentSize(W, H); await js('thumbs.access=true'); await wait(120);
     return [right, [true, false, false, false]];
+  },
+  'group: a double click on its cross does not reach the workspace that takes its place': async () => {
+    await open({ xWork: true }, `ws.works=[{id:'a',name:'Same',n:1}];ws.groups=[]`);
+    await js(`state.groups=[{id:'g',name:'Same',color:'#fff',members:['1:1']}];renderChips()`);
+    const b = await js(`const r=document.querySelector('.chip .x').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`);
+    await move(...b); await click(...b); await wait(60); await click(...b, { clickCount: 2 });
+    return [[await js('return state.groups.length'), await calls('x')], [0, []]];
+  },
+  'peek: a click waits until Space is let go, or the window would get the spaces': async () => {
+    await open({ xPeek: true });
+    const a = await at('2:13'); await move(a.x, a.y);
+    key('keyDown', 'Space'); await wait(60); await click(W / 2, H / 2);
+    for (let i = 0; i < 3; i++) key('keyDown', 'Space', ['isautorepeat']);
+    await wait(30);
+    const early = await acts('raise'); key('keyUp', 'Space'); await wait(30);
+    return [[early, await acts('raise')], [[], ['2:13']]];
+  },
+  'message: one that comes up under a resting pointer takes no click until it moves': async () => {
+    await open({ xUndo: true }, `ws.many(60);ws.answers.undo={n:1}`);
+    const b = await js(`say('x','Bring back',()=>{});const r=toast.getBoundingClientRect();hush();return [r.left+r.width/2,r.top+r.height/2]`);
+    await wait(460); await move(...b);
+    const tell = `closedAt=performance.now();ws.emit('x',{what:'undo',data:{n:1,title:'a',fresh:true}});return 1`;
+    await js(tell); await wait(260);
+    const through = await js(`return !document.elementFromPoint(${b}).closest('#toast')`);
+    await move(b[0] + 12, b[1]);
+    return [[through, await js(`return !!document.elementFromPoint(${b}).closest('#toast')`)], [true, true]];
+  },
+  'memory: nothing is said about an app that did quit, and its row is no longer a way to it': async () => {
+    await open({ xMem: true, view: 'mem' }, MEM);
+    const b = await js(`const r=document.querySelectorAll('.memrow button')[0].getBoundingClientRect();return [r.left+20,r.top+10]`);
+    await move(...b); await click(...b);
+    await js(`setSetting({view:'grid'},true);ws.answers.memory.apps.shift();`); await wait(5200);
+    const quiet = await js(`return toast.classList.contains('on')`);
+    await js(`state.mem={total:1,apps:[{pid:1,name:'A',bytes:1,windows:0,gone:true}]};setSetting({view:'mem'},true);ws.answers.memory.apps=[]`);
+    await js(`state.mem={total:1,apps:[{pid:1,name:'A',bytes:1,windows:0,gone:true}]};paintMem()`);
+    const r = await js(`const r=document.querySelector('.memrow').getBoundingClientRect();return [r.left+80,r.top+20]`);
+    await move(...r); await click(...r);
+    return [[quiet, (await calls('x')).filter((c) => c[0] === 'front')], [false, []]];
+  },
+  'search inside: Enter right after another match came first opens nothing, a moment later it does': async () => {
+    await open({ xText: true }, 'texts.clear()');
+    await type('riyadh');
+    await js(`ws.emit('x',{what:'texts',data:[[3,'Riyadh']]})`); await wait(700);
+    const was = await shown();
+    await js(`ws.emit('x',{what:'texts',data:[[12,'Riyadh']]});clearTimeout(textsSoon);redrawFound()`);
+    await press('Enter');
+    const early = await acts('raise'); await wait(420); await press('Enter');
+    return [[was, early, await acts('raise')], [['1:3'], [], ['2:12']]];
   },
   'every switch can be turned on and off again without a trace': async () => {
     await open();
