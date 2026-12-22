@@ -17,6 +17,7 @@ P.show=function(){this.setOpacity(0);this.setIgnoreMouseEvents(true);show.call(t
 P.focus=function(){foc=this};P.isFocused=function(){return foc===this};app.focus=()=>{};app.hide=()=>{foc=null};
 BrowserWindow.getFocusedWindow=()=>foc&&!foc.isDestroyed()&&foc.isVisible()?foc:null;
 let hot;globalShortcut.register=(k,f)=>{hot=f;return true};
+process.env.WS_NOTRAY = '1';
 process.env.WS_DEBUG='600000';
 const W=ms=>new Promise(r=>setTimeout(r,ms));const vis=()=>BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed()&&w.isVisible()).length;
 const out={};const ok=(n,g,w)=>console.log((JSON.stringify(g)===JSON.stringify(w)?'ok   ':'FAIL ')+n,JSON.stringify(g));

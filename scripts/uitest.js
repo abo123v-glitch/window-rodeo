@@ -640,7 +640,7 @@ const tests = {
   },
 };
 
-const PARTS = 4;
+const PARTS = 2; // few enough not to slow the Mac down
 const args = process.argv.slice(2).filter((a) => a !== __filename && !a.endsWith('uitest.js'));
 const part = Number((args.find((a) => a.startsWith('--part=')) || '').slice(7)) || 0;
 const only = args.filter((a) => !a.startsWith('-')).join(' ');

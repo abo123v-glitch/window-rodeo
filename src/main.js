@@ -734,8 +734,15 @@ async function captureThumbs() {
   return { access: r.access, dir };
 }
 
-/** Take pictures of these windows and pass each one on to the overlay as soon as it is there. */
+/** Take pictures of these windows and pass each one on to the overlay as soon as it is there. One run at a time. */
+let shooting = Promise.resolve();
 function shoot(dir, width, wids) {
+  const run = shooting.then(() => shootNow(dir, width, wids));
+  shooting = run;
+  return run;
+}
+
+function shootNow(dir, width, wids) {
   return new Promise((resolve) => {
     const p = spawn(HELPER, ['thumbs', dir, String(width), ...wids], { stdio: ['ignore', 'pipe', 'ignore'] });
     const stop = setTimeout(() => p.kill(), 15000);
@@ -891,7 +898,7 @@ app.whenReady().then(() => {
   buildMenu();
   if (process.env.WS_SHOT) return devShot();
   syncWindows();
-  buildTray();
+  if (!process.env.WS_NOTRAY) buildTray(); // tests leave the menu bar alone
   registerHotkey(settings.hotkey);
   startGesture();
   extras.apply();

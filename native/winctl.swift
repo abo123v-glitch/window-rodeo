@@ -408,6 +408,10 @@ func cmdThumbs(_ args: [String]) {
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
                                              attributes: [.posixPermissions: 0o700])
     let wids = args.dropFirst(2).compactMap { UInt32($0) }
+    // One helper takes pictures at a time. Two at once can block each other in the window server for many seconds.
+    // The lock goes away by itself when this process ends, however it ends.
+    let gate = open(NSTemporaryDirectory() + "windowsweep-pictures.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    if gate >= 0 { flock(gate, LOCK_EX) }
     guard let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
           let connSym = dlsym(sky, "CGSMainConnectionID"),
           let capSym = dlsym(sky, "CGSHWCaptureWindowList") else { emit(["access": true, "done": []]); return }

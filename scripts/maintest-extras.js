@@ -47,6 +47,7 @@ app.hide = () => { foc = null; };
 BrowserWindow.getFocusedWindow = () => (foc && !foc.isDestroyed() && foc.isVisible() ? foc : null);
 let hot;
 globalShortcut.register = (k, f) => { hot = f; return true; };
+process.env.WS_NOTRAY = '1';
 process.env.WS_DEBUG = '600000';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
