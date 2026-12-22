@@ -83,6 +83,10 @@ Point at a window and it grows so you can read it, with a red **×** in its corn
 
 Prefer something plainer? There's a **Grid** grouped by app and a compact **List** too. One click switches between all four.
 
+### Your desktops in a row
+
+Every desktop and full-screen app sits along the top, drawn small with its windows in place. Click one to go there, or <kbd>⌘</kbd> click to see only its windows. You can turn the row off in Settings.
+
 ### Groups for each project
 
 Select the windows for one project, name the group, and it stays in the bar at the top. One click shows exactly those windows, across apps, ready to raise together or tile side by side. A group lasts for as long as its windows stay open.

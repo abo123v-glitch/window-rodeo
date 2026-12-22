@@ -8,6 +8,7 @@ const scroll = $('#scroll');
 const content = $('#content');
 const lassoEl = $('#lasso');
 const chips = $('#chips');
+const desks = $('#desks');
 const countEl = $('#count');
 const hint = $('#hint');
 const actions = $('#actions');
@@ -27,40 +28,110 @@ const state = {
   sel: new Set(),
   query: '',
   filterGroup: null,
+  desktops: [],
+  deskId: null, // when set, only the windows of this desktop
   displayId: null, // when set, this overlay shows only that screen's windows
-  settings: { sort: 'app', view: 'grid', hoverZoom: 1.7, tileSize: 236, bgOpacity: 0.8, blur: 26, motion: true },
+  display: null, // where this overlay's screen sits
+  settings: { sort: 'app', view: 'grid', hoverZoom: 1.7, tileSize: 236, bgOpacity: 0.8, blur: 26, motion: true, desktops: true },
   dups: [],
 };
 
-let refreshTimers = [];
-let askTimer = 0;
+let refreshTimer = 0;
+let refreshNo = 0;
+let retries = 0;
+let session = 0; // counts openings, so leftovers of an earlier one can be ignored
+const closing = new Map(); // asked to close, answer still open: kept out of sight meanwhile (id -> session)
 
 // ---------- data ----------
 
-async function refresh() {
-  const data = await window.ws.list();
-  if (!data.trusted) return;
-  state.apps = data.apps;
-  state.groups = data.groups;
-  const alive = new Set(allWindows().map((w) => w.id));
-  for (const id of [...state.sel]) if (!alive.has(id)) state.sel.delete(id);
-  if (state.filterGroup && !state.groups.some((g) => g.id === state.filterGroup)) state.filterGroup = null;
-  const sig = signature();
-  if (sig === listSig && content.childElementCount) return; // nothing changed: leave the picture alone
-  listSig = sig;
-  render();
-  if (typeof paintThumbs === 'function') paintThumbs();
+let latest = null; // the newest read; an older one that was overtaken answers with it
+let sawEmpty = false;
+
+/** True while the overlay is really up, not fading out or standing by unseen. */
+const live = () => document.body.classList.contains('shown');
+
+function refresh() {
+  latest = readList(++refreshNo);
+  return latest;
 }
 
-// What the list looked like when it was last drawn.
+async function readList(no) {
+  const data = await window.ws.list();
+  if (no !== refreshNo) return latest;
+  if (!data.trusted) return;
+  if (data.error) {
+    if (retries++ < 2) refreshSoon();
+    else if (!content.childElementCount) content.append(el('div', 'empty', 'Could not read the open windows. Close this and open it again.'));
+    return;
+  }
+  retries = 0;
+  // Right after unlocking, macOS can answer "nothing is open". Ask once more before believing it.
+  if (!data.apps.length && state.apps.length && !sawEmpty) {
+    sawEmpty = true;
+    return refreshSoon();
+  }
+  sawEmpty = false;
+  for (const a of data.apps) a.windows = a.windows.filter((w) => !closing.has(w.id));
+  state.apps = data.apps.filter((a) => a.windows.length);
+  state.groups = data.groups;
+  state.desktops = data.desktops || [];
+  const alive = new Set(allWindows().map((w) => w.id));
+  for (const id of [...state.sel]) if (!alive.has(id)) state.sel.delete(id);
+  for (const id of tileCache.keys()) if (!alive.has(id)) tileCache.delete(id);
+  if (state.filterGroup && !state.groups.some((g) => g.id === state.filterGroup)) state.filterGroup = null;
+  if (state.deskId && !myDesktops().some((d) => d.id === state.deskId)) state.deskId = null;
+  if (signature() === listSig && content.childElementCount) {
+    // nothing in the list moved: leave the picture alone, refresh only what hangs off it
+    renderDesks();
+    updateDups(visibleItems());
+    return;
+  }
+  document.body.classList.remove('entering'); // a correction must not replay the entrance
+  redraw();
+}
+
+// Everything the drawn list depends on, as it was when last drawn.
 let listSig = '';
 function signature() {
-  return JSON.stringify([state.apps.map((a) => [a.name, a.hidden, a.windows.map((w) => [w.id, w.title, w.minimized, w.onScreen])]), state.groups]);
+  const recent = state.settings.sort === 'recent', float = state.settings.view === 'float';
+  const order = recent ? allWindows().sort((a, b) => a.z - b.z).map((w) => w.id) : 0;
+  return JSON.stringify([
+    state.apps.map((a) => [a.name, a.hidden, a.windows.map((w) => [
+      w.id, w.title, w.path, w.minimized, w.onScreen, w.displayId, w.spaces, float ? [w.x, w.y, w.w, w.h] : 0,
+    ])]),
+    order, state.groups, state.desktops.map((d) => [d.id, d.name, d.current]),
+  ]);
+}
+
+// Draw now, or as soon as the mouse button is up: during a drag the tiles must stay
+// where they are, or the box would catch windows that are no longer under it.
+let redrawLater = false;
+function redraw() {
+  if (drag) { redrawLater = true; return; }
+  const before = underPointer();
+  render();
+  if (underPointer() !== before) movedAt = performance.now();
+}
+
+// When tiles move up into a gap, another window lands under a pointer that did not move.
+// For a moment after that a click may not close: it was meant for the tile that was there.
+let pointer = null;
+let movedAt = -1e9;
+const justMoved = () => performance.now() - movedAt < 200;
+window.addEventListener('mousemove', (e) => { pointer = [e.clientX, e.clientY]; }, true);
+document.documentElement.addEventListener('mouseleave', () => { pointer = null; });
+function tileAtPointer() {
+  const t = pointer && document.elementFromPoint(...pointer);
+  return t ? t.closest('.tile') : null;
+}
+function underPointer() {
+  const tile = tileAtPointer();
+  return tile ? tile.dataset.id : '';
 }
 
 function refreshSoon() {
-  refreshTimers.forEach(clearTimeout);
-  refreshTimers = [setTimeout(refresh, 350), setTimeout(refresh, 1400)];
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, 420);
 }
 
 /** Windows that belong to this overlay (this screen, or all screens). */
@@ -78,6 +149,7 @@ function groupOf(id) {
 
 function matches(app, w) {
   if (!onMyScreen(w)) return false;
+  if (state.deskId && !(w.spaces || []).includes(state.deskId)) return false;
   if (state.filterGroup) {
     const g = state.groups.find((x) => x.id === state.filterGroup);
     if (!g || !g.members.includes(w.id)) return false;
@@ -111,18 +183,52 @@ function el(tag, cls, text) {
   return e;
 }
 
+// Tiles are kept and used again, so searching, sorting and refreshing do not reload any picture.
+const tileCache = new Map(); // window id -> { key, tile }
+
 function makeTile(app, w, i) {
+  const g = groupOf(w.id);
+  const bits = [];
+  if (w.minimized) bits.push('Minimized');
+  else if (app.hidden) bits.push('Hidden');
+  else if (!w.onScreen) bits.push(deskName(w));
+  if (g) bits.push(g.name);
+  if (w.path) bits.push(shortPath(w.path));
+  const title = w.title || `${app.name} window`;
+  const key = JSON.stringify([title, bits, g && g.color, app.bundlePath, !!app.icon]);
+
+  let kept = tileCache.get(w.id);
+  if (!kept || kept.key !== key) {
+    kept = { key, tile: buildTile(app, w, title, bits, g) };
+    tileCache.set(w.id, kept);
+  }
+  const tile = kept.tile;
+  // wipe whatever the last view, zoom or swipe left on it
+  tile.className = 'tile';
+  tile.style.cssText = '';
+  delete tile.dataset.idx;
+  delete tile.dataset.hz;
+  tile.style.setProperty('--i', String(Math.min(i, 30)));
+  return tile;
+}
+
+function buildTile(app, w, title, bits, g) {
   const tile = el('div', 'tile');
   tile.dataset.id = w.id;
   tile.dataset.wid = w.wid;
-  tile.style.setProperty('--i', String(Math.min(i, 60)));
-  const g = groupOf(w.id);
 
   const thumb = el('div', 'thumb');
   const shot = el('img', 'shot');
   const big = el('img', 'bigicon');
   shot.hidden = true;
-  shot.addEventListener('error', () => { shot.hidden = true; big.hidden = false; });
+  shot.decoding = 'async';
+  shot.addEventListener('load', () => { shot.hidden = false; big.hidden = true; });
+  shot.addEventListener('error', () => {
+    shot.hidden = true;
+    big.hidden = false;
+    delete shot.dataset.src;
+    thumbs.pics.delete(w.wid);
+  });
   if (app.icon) big.src = app.icon;
   thumb.append(shot, big);
   tile.append(thumb);
@@ -139,13 +245,7 @@ function makeTile(app, w, i) {
     cap.append(img);
   }
   const text = el('div', 'text');
-  text.append(el('div', 'title', w.title || `${app.name} window`));
-  const bits = [];
-  if (w.minimized) bits.push('Minimized');
-  else if (app.hidden) bits.push('Hidden');
-  else if (!w.onScreen) bits.push('Other desktop');
-  if (g) bits.push(g.name);
-  if (w.path) bits.push(shortPath(w.path));
+  text.append(el('div', 'title', title));
   if (bits.length) text.append(el('div', 'sub', bits.join(' · ')));
   cap.append(text);
   tile.append(cap);
@@ -154,15 +254,157 @@ function makeTile(app, w, i) {
   x.title = 'Close this window';
   x.addEventListener('click', (e) => {
     e.stopPropagation();
-    closeIds([w.id]);
+    if (!justMoved()) closeIds([w.id]);
   });
   tile.append(x);
   return tile;
 }
 
+// ---------- desktops, as in Mission Control ----------
+
+const deskCache = new Map(); // desktop id -> { key, card }
+
+function myDesktops() {
+  return state.desktops.filter((d) => state.displayId == null || !d.displayId || d.displayId === state.displayId);
+}
+
+function onDesk(id) {
+  const out = [];
+  for (const app of state.apps) for (const w of app.windows) if (onMyScreen(w) && (w.spaces || []).includes(id)) out.push({ app, w });
+  return out.sort((a, b) => a.w.z - b.w.z);
+}
+
+/** Full-screen desktops go by their window, or six browser windows would all be called the same. */
+function deskTitle(d, items) {
+  if (!d.full) return d.name;
+  if (items.length === 1) {
+    const { app, w } = items[0];
+    const cut = w.title.lastIndexOf(` - ${app.name}`); // browsers add their own name (and profile) at the end
+    return (cut > 0 ? w.title.slice(0, cut) : w.title) || app.name;
+  }
+  return [...new Set(items.map((it) => it.app.name))].slice(0, 2).join(' + ') || 'Full screen';
+}
+
+/** Where a window that is out of sight lives. */
+function deskName(w) {
+  const d = state.desktops.find((x) => (w.spaces || []).includes(x.id));
+  if (!d) return 'Other desktop';
+  return d.full ? 'Full screen' : d.name;
+}
+
+function renderDesks() {
+  const list = state.settings.desktops ? myDesktops() : [];
+  desks.hidden = list.length < 2;
+  if (desks.hidden) { desks.textContent = ''; return; }
+  const cards = list.map((d) => {
+    const items = onDesk(d.id);
+    const drawn = items.filter((it) => !it.w.minimized && !it.app.hidden).slice(0, 14);
+    const key = JSON.stringify([deskTitle(d, items), d.full, d.current, items.length, d.bounds, state.display,
+      drawn.map(({ app, w }) => [w.id, app.name, w.x, w.y, w.w, w.h, w.spaces.length, thumbs.pics.get(w.wid) || 0])]);
+    let kept = deskCache.get(d.id);
+    if (!kept || kept.key !== key) {
+      kept = { key, card: buildDesk(d, items, drawn) };
+      deskCache.set(d.id, kept);
+    }
+    kept.card.classList.toggle('active', state.deskId === d.id);
+    return kept.card;
+  });
+  for (const id of deskCache.keys()) if (!list.some((d) => d.id === id)) deskCache.delete(id);
+  // touch the row only when a card really changed, so it never flickers or loses its scroll
+  if (cards.length !== desks.children.length || cards.some((c, i) => desks.children[i] !== c)) {
+    const at = desks.scrollLeft;
+    desks.replaceChildren(...cards);
+    desks.scrollLeft = at;
+  }
+}
+
+function buildDesk(d, items, drawn) {
+  const card = el('div', 'desk' + (d.current ? ' current' : ''));
+  card.dataset.desk = d.id;
+  // when all screens share one set of desktops, each overlay draws its own part of it
+  const area = !d.displayId && state.displayId != null && state.display ? state.display : d.bounds;
+  const mini = el('div', 'mini');
+  mini.style.aspectRatio = `${area.width} / ${area.height}`;
+  for (const { app, w } of [...drawn].reverse()) { // front window last, so it lies on top
+    const box = el('div', 'win');
+    box.style.left = `${((w.x - area.x) / area.width) * 100}%`;
+    box.style.top = `${((w.y - area.y) / area.height) * 100}%`;
+    box.style.width = `${(w.w / area.width) * 100}%`;
+    box.style.height = `${(w.h / area.height) * 100}%`;
+    const stamp = thumbs.pics.get(w.wid);
+    const src = stamp ? thumbUrl(w.wid, stamp) : app.icon;
+    if (src) {
+      const img = el('img', stamp ? '' : 'ico');
+      img.decoding = 'async';
+      img.src = src;
+      img.addEventListener('error', () => img.remove());
+      box.append(img);
+    }
+    mini.append(box);
+  }
+  const label = el('div', 'dl');
+  const title = deskTitle(d, items);
+  if (d.full && items.length && items[0].app.icon) {
+    const icon = el('img');
+    icon.src = items[0].app.icon;
+    label.append(icon);
+  }
+  label.append(el('span', 'dn', title));
+  if (!d.full) label.append(el('span', 'n', String(items.length)));
+  card.append(mini, label);
+  card.title = title;
+  if (!d.current && !doorTo(items)) card.classList.add('empty-desk');
+  return card;
+}
+
+// Going to a desktop means bringing one of its windows forward, and it must be one that lives only there:
+// a window shown on every desktop is already here. An empty desktop cannot be reached at all.
+function doorTo(items) {
+  const alone = items.filter((it) => !it.w.minimized && it.w.spaces.length === 1);
+  return alone.find((it) => !it.app.hidden) || alone[0];
+}
+
+// Cards are replaced whenever a new picture comes in, which would swallow a click that is half way.
+// So the row itself listens, and remembers which desktop was pressed rather than which card.
+let pressedDesk = '';
+const deskAt = (e) => {
+  const card = e.target.closest && e.target.closest('.desk');
+  return card ? card.dataset.desk : '';
+};
+desks.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !live()) return;
+  e.preventDefault(); // keep the search box focused
+  pressedDesk = deskAt(e);
+});
+window.addEventListener('mouseup', (e) => {
+  const id = pressedDesk;
+  pressedDesk = '';
+  if (!id || !live() || deskAt(e) !== id) return;
+  const d = myDesktops().find((x) => String(x.id) === id);
+  if (!d) return;
+  if (e.metaKey) { // Command click: stay here and show only this desktop's windows
+    state.deskId = state.deskId === d.id ? null : d.id;
+    state.sel.clear();
+    scroll.scrollTop = 0;
+    deck.pos = deck.target = 0;
+    return render();
+  }
+  if (d.current) return window.ws.hide(); // already here
+  const door = doorTo(onDesk(d.id));
+  if (door) window.ws.act('raise', [door.w.id]);
+});
+
 function render() {
   const view = state.settings.view;
   const items = visibleItems();
+  redrawLater = false;
+  cancelAnimationFrame(zoomer.raf);
+  zoomer.tile = null;
+  zoomer.raf = 0;
+  listSig = signature();
+  // these rows take height, so they go first: the views below measure what is left
+  renderDesks();
+  renderChips();
   content.textContent = '';
   content.className = `view-${view}`;
   scroll.classList.toggle('floating', view === 'float' || view === '3d');
@@ -171,7 +413,7 @@ function render() {
   if (!items.length) {
     content.className = '';
     scroll.classList.remove('floating');
-    content.append(el('div', 'empty', state.query ? 'No window matches that.' : 'No open windows here.'));
+    content.append(el('div', 'empty', state.query ? 'No window matches that.' : state.deskId ? 'Nothing open on this desktop.' : 'No open windows here.'));
   } else if (view === 'float') {
     renderFloat(items);
   } else if (view === '3d') {
@@ -220,21 +462,30 @@ function render() {
   const where = state.displayId == null ? '' : ' on this screen';
   countEl.textContent = items.length === total ? `${total} windows${where}` : `${items.length} of ${total} windows`;
 
-  // duplicates: same app, same title; keep the most recently used one
-  const seen = new Map();
+  updateDups(items);
+  paintSelection();
+  paintThumbs();
+
+  // the pointer may be resting on a tile that was just drawn anew
+  const t = view === '3d' ? null : tileAtPointer();
+  if (t) {
+    hoverZoom(t);
+    t.classList.add('zoom-set');
+  }
+}
+
+// duplicates: same app, same title, same file; keep the most recently used one
+function updateDups(items) {
+  const seen = new Set();
   state.dups = [];
   for (const it of [...items].sort((a, b) => a.w.z - b.w.z)) {
     if (!it.w.title) continue;
-    const key = `${it.app.pid}|${it.w.title}`;
+    const key = `${it.app.pid}|${it.w.title}|${it.w.path || ''}`;
     if (seen.has(key)) state.dups.push(it.w.id);
-    else seen.set(key, true);
+    else seen.add(key);
   }
   dupsBtn.hidden = !state.dups.length;
   dupsBtn.textContent = state.dups.length === 1 ? 'Pick 1 duplicate' : `Pick ${state.dups.length} duplicates`;
-
-  renderChips();
-  paintSelection();
-  paintThumbs();
 }
 
 /**
@@ -324,7 +575,7 @@ function renderFloat(items) {
     tile.style.width = `${b.w}px`;
     tile.style.height = `${b.h}px`;
     // small tiles need a stronger zoom to become readable
-    tile.style.setProperty('--zoom', String(Math.max(state.settings.hoverZoom, Math.min(4, (state.settings.hoverZoom * 230) / b.w))));
+    tile.dataset.hz = String(Math.max(state.settings.hoverZoom, Math.min(4, (state.settings.hoverZoom * 230) / b.w)));
     content.append(tile);
   });
 }
@@ -388,14 +639,17 @@ function layoutDeck() {
 
 function deckRun() {
   cancelAnimationFrame(deck.raf);
-  const tick = () => {
+  let last = 0;
+  const tick = (now) => {
+    const dt = last ? Math.min(50, now - last) : 16;
+    last = now;
     const diff = deck.target - deck.pos;
     if (Math.abs(diff) < 0.002) {
       deck.pos = deck.target;
       layoutDeck();
       return;
     }
-    deck.pos += diff * 0.2;
+    deck.pos += diff * (1 - Math.exp(-dt / 75)); // same speed on 60 and 120 Hz screens
     layoutDeck();
     deck.raf = requestAnimationFrame(tick);
   };
@@ -409,8 +663,9 @@ function deckGo(to) {
 
 function renderChips() {
   chips.textContent = '';
+  const here = new Set(allWindows().map((w) => w.id));
   for (const g of state.groups) {
-    const mine = g.members.filter((id) => allWindows().some((w) => w.id === id));
+    const mine = g.members.filter((id) => here.has(id));
     if (!mine.length) continue;
     const chip = el('div', 'chip' + (state.filterGroup === g.id ? ' active' : ''));
     const dot = el('span', 'dot');
@@ -432,7 +687,7 @@ function renderChips() {
         state.sel.clear();
       } else {
         state.filterGroup = g.id;
-        state.sel = new Set(mine);
+        state.sel = new Set(visibleItems().map((it) => it.w.id)); // only the members in view
       }
       render();
     });
@@ -441,83 +696,116 @@ function renderChips() {
 }
 
 function paintSelection() {
-  for (const t of content.querySelectorAll('.tile')) t.classList.toggle('sel', state.sel.has(t.dataset.id));
-  const n = state.sel.size;
+  let n = 0;
+  for (const t of content.querySelectorAll('.tile')) {
+    const on = state.sel.has(t.dataset.id);
+    t.classList.toggle('sel', on);
+    if (on) n++;
+  }
   hint.hidden = n > 0;
   actions.hidden = n === 0;
   selcount.textContent = n === 1 ? '1 window' : `${n} windows`;
 }
 
-/** Selected ids in the order they appear on screen. */
+/**
+ * What the buttons and keys act on: the picked windows you can see, in the order they appear.
+ * One that a search or filter hides right now stays picked, but nothing happens to it.
+ */
 function selectedIds() {
-  const visible = [...content.querySelectorAll('.tile')].map((t) => t.dataset.id).filter((id) => state.sel.has(id));
-  const rest = [...state.sel].filter((id) => !visible.includes(id));
-  return [...visible, ...rest];
+  return [...content.querySelectorAll('.tile')].map((t) => t.dataset.id).filter((id) => state.sel.has(id));
 }
 
 // ---------- window pictures ----------
 
-const thumbs = { dir: '', stamp: 0, have: new Set(), access: true, busy: false };
+const thumbs = { dir: '', pics: new Map(), access: true, busy: false }; // pics: window number -> version
+
+const thumbUrl = (wid, stamp) => `file://${encodeURI(thumbs.dir)}/${wid}.jpg?t=${stamp}`;
 
 function paintThumbs() {
   $('#thumbsOn').hidden = thumbs.access;
   if (!thumbs.dir) return;
   for (const t of content.querySelectorAll('.tile')) {
-    if (!thumbs.have.has(Number(t.dataset.wid))) continue;
+    const stamp = thumbs.pics.get(Number(t.dataset.wid));
+    if (!stamp) continue;
     const shot = t.querySelector('.shot');
-    const src = `file://${encodeURI(thumbs.dir)}/${t.dataset.wid}.jpg?t=${thumbs.stamp}`;
+    const src = thumbUrl(t.dataset.wid, stamp);
     if (shot.dataset.src === src) continue;
     shot.dataset.src = src;
-    shot.src = src;
-    shot.hidden = false;
-    t.querySelector('.bigicon').hidden = true;
+    shot.src = src; // shown once loaded; until then the old picture or the icon stays
   }
 }
+
+// Pictures come in a few at a time, the windows in front of you first.
+let paintSoon = 0;
+window.ws.onThumbs(({ dir, pics }) => {
+  thumbs.dir = dir;
+  let changed = false;
+  for (const [wid, isNew] of pics) {
+    if (!isNew && thumbs.pics.has(wid)) continue; // looks exactly as before
+    thumbs.pics.set(wid, Date.now());
+    changed = true;
+  }
+  if (!changed || paintSoon) return;
+  paintSoon = requestAnimationFrame(() => {
+    paintSoon = 0;
+    paintThumbs();
+    renderDesks();
+  });
+});
 
 async function loadThumbs() {
   if (thumbs.busy) return;
   thumbs.busy = true;
   try {
-    const r = await window.ws.thumbs(allWindows().map((w) => w.wid));
+    const r = await window.ws.thumbs();
     thumbs.access = r.access;
-    thumbs.dir = r.dir;
-    thumbs.have = new Set(r.done);
-    thumbs.stamp = Date.now();
   } finally {
     thumbs.busy = false;
   }
-  paintThumbs();
+  $('#thumbsOn').hidden = thumbs.access;
 }
 
 $('#thumbsOn').addEventListener('click', () => window.ws.grantScreen());
 
 // ---------- actions ----------
 
+let closesOut = 0;
+let closeCheck = 0;
+
 async function closeIds(ids) {
+  ids = ids.filter((id) => !closing.has(id));
   if (!ids.length) return;
   for (const t of content.querySelectorAll('.tile')) if (ids.includes(t.dataset.id)) t.classList.add('going');
-  ids.forEach((id) => state.sel.delete(id));
+  ids.forEach((id) => { state.sel.delete(id); closing.set(id, session); });
   paintSelection();
-  const sent = window.ws.act('close', ids);
   setTimeout(() => {
-    const gone = new Set(ids);
-    for (const a of state.apps) a.windows = a.windows.filter((w) => !gone.has(w.id));
+    for (const a of state.apps) a.windows = a.windows.filter((w) => !closing.has(w.id));
     state.apps = state.apps.filter((a) => a.windows.length);
-    render();
-    listSig = signature();
-    paintThumbs();
-  }, 120);
-  await sent;
-  refreshSoon();
-  // A window that is still there is asking something (save changes?).
-  // Step aside and bring it forward so the question can be answered.
-  clearTimeout(askTimer);
-  askTimer = setTimeout(async () => {
-    await refresh();
-    const alive = new Set(allWindows().map((w) => w.id));
-    const waiting = ids.filter((id) => alive.has(id));
-    if (waiting.length && document.body.classList.contains('shown')) window.ws.act('raise', waiting);
-  }, 1800);
+    redraw();
+  }, 100);
+  closesOut++;
+  try {
+    await window.ws.act('close', ids);
+  } finally {
+    closesOut--;
+    clearTimeout(closeCheck);
+    closeCheck = setTimeout(checkClosed, 1500);
+  }
+}
+
+// A window that is still there after a moment is asking something (save changes?).
+// Once the last close has settled, step aside and bring every such window forward together.
+async function checkClosed() {
+  if (closesOut) return; // the close that is still under way checks for all
+  const asked = [...closing];
+  closing.clear();
+  if (!live()) return; // the next opening reads everything anyway
+  const mine = session;
+  await refresh();
+  const alive = new Set(allWindows().map((w) => w.id));
+  // (closed before the overlay was last opened? Then it simply shows up again, without closing the overlay.)
+  const waiting = asked.filter(([id, when]) => when === mine && alive.has(id)).map(([id]) => id);
+  if (waiting.length && mine === session && live()) window.ws.act('raise', waiting);
 }
 
 async function run(act) {
@@ -541,8 +829,10 @@ async function run(act) {
   if (act === 'arrange') return window.ws.arrange(ids);
   if (act === 'minimize') {
     await window.ws.act('minimize', ids);
-    state.sel.clear();
+    ids.forEach((id) => state.sel.delete(id));
+    paintSelection();
     refreshSoon();
+    setTimeout(() => { if (live()) refresh(); }, 1400); // some apps take their time to say so
   }
 }
 
@@ -583,8 +873,9 @@ $('#promptForm').addEventListener('submit', (e) => {
     const used = new Set(state.groups.map((g) => g.color));
     const color = COLORS.find((c) => !used.has(c)) || COLORS[state.groups.length % COLORS.length];
     state.groups.push({ id: `g${Date.now()}`, name, color, members: ids });
+    if (state.filterGroup && !state.groups.some((g) => g.id === state.filterGroup)) state.filterGroup = null; // it was emptied into the new one
     window.ws.saveGroups(state.groups);
-    state.sel.clear();
+    ids.forEach((id) => state.sel.delete(id));
   }
   closePrompt();
   render();
@@ -614,12 +905,14 @@ function tileRects() {
 }
 
 scroll.addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || e.target.closest('button')) return;
+  if (e.button !== 0 || !live() || e.target.closest('button')) return;
   e.preventDefault(); // keep the search box focused
+  if (!settingsEl.hidden) return openSettings(false); // a click beside the panel only closes it
   drag = {
     start: contentPoint(e),
     last: e,
     moved: false,
+    far: false,
     tile: e.target.closest('.tile'),
     alt: e.altKey,
     pick: e.metaKey || e.ctrlKey || e.shiftKey,
@@ -640,10 +933,12 @@ function updateLasso() {
   lassoEl.style.height = `${b - t}px`;
   const next = new Set(drag.base);
   for (const q of drag.rects) if (q.l < r && q.r > l && q.t < b && q.b > t) next.add(q.id);
+  if (next.size === state.sel.size && [...next].every((id) => state.sel.has(id))) return;
   state.sel = next;
   paintSelection();
 }
 
+// Runs once per frame while the box is being dragged.
 function autoScroll() {
   if (!drag || !drag.moved) return;
   const r = scroll.getBoundingClientRect();
@@ -652,36 +947,56 @@ function autoScroll() {
   let dy = 0;
   if (y < r.top + edge) dy = -Math.ceil((r.top + edge - y) / 4);
   else if (y > r.bottom - edge) dy = Math.ceil((y - (r.bottom - edge)) / 4);
-  if (dy) {
-    scroll.scrollTop += dy;
+  if (dy) scroll.scrollTop += dy;
+  if (dy || drag.dirty) {
+    drag.dirty = false;
     updateLasso();
   }
   drag.raf = requestAnimationFrame(autoScroll);
 }
 
+function endDrag() {
+  if (drag) cancelAnimationFrame(drag.raf);
+  drag = null;
+  lassoEl.hidden = true;
+  document.body.classList.remove('dragging');
+}
+
+// Escape, or the button let go somewhere else: as if the drag never happened.
+function cancelDrag() {
+  if (!drag) return;
+  state.sel = new Set(drag.base);
+  endDrag();
+  paintSelection();
+  if (redrawLater) redraw();
+}
+
 window.addEventListener('mousemove', (e) => {
   if (!drag) return;
+  if (!(e.buttons & 1)) return cancelDrag();
   drag.last = e;
   if (!drag.moved) {
     const p = contentPoint(e);
     if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < 5) return;
+    drag.far = true;
     if (state.settings.view === '3d') return; // the deck has no lasso
     drag.moved = true;
-    document.body.classList.add('dragging'); // tiles stop zooming, so their boxes are true
+    document.body.classList.remove('entering');
+    document.body.classList.add('dragging'); // every tile is back at its own size at once, so the boxes are true
     drag.rects = tileRects();
     lassoEl.hidden = false;
     drag.raf = requestAnimationFrame(autoScroll);
   }
-  updateLasso();
+  drag.dirty = true;
 });
 
 window.addEventListener('mouseup', (e) => {
   if (!drag) return;
+  drag.last = e;
+  updateLasso(); // the last bit of movement counts too
   const d = drag;
-  drag = null;
-  cancelAnimationFrame(d.raf);
-  lassoEl.hidden = true;
-  document.body.classList.remove('dragging');
+  endDrag();
+  if (redrawLater) setTimeout(redraw); // a refresh came in meanwhile; draw it after this click is handled
   if (d.moved) {
     // Option held while dragging: close everything the lasso touched.
     if (d.alt || e.altKey) {
@@ -691,9 +1006,12 @@ window.addEventListener('mouseup', (e) => {
     }
     return;
   }
-  if (!d.tile) return;
+  if (!d.tile || d.far) return; // pressed, moved away, let go: not a click
   const id = d.tile.dataset.id;
-  if (d.alt || e.altKey) return closeIds([id]);
+  if (d.alt || e.altKey) {
+    if (!justMoved()) closeIds([id]);
+    return;
+  }
   if (state.settings.view === '3d' && !d.tile.classList.contains('front')) return deckGo(Number(d.tile.dataset.idx));
   if (d.pick || e.metaKey || e.ctrlKey || e.shiftKey) {
     if (state.sel.has(id)) state.sel.delete(id);
@@ -703,54 +1021,111 @@ window.addEventListener('mouseup', (e) => {
   window.ws.act('raise', [id]); // a plain click goes straight to that window
 });
 
-// Hover zoom grows away from the nearest edge, so a big tile stays on screen.
+// A tile grows around its own middle, but slides along the edges, so all of it stays in view.
+const EDGE = 8;
+
+/** Where a tile sits in the visible area when it is not zoomed. */
+function restBox(t) {
+  let x = t.offsetLeft, y = t.offsetTop;
+  for (let p = t.offsetParent; p && p !== scroll; p = p.offsetParent) { x += p.offsetLeft; y += p.offsetTop; }
+  return { x: x - scroll.scrollLeft, y: y - scroll.scrollTop, w: t.offsetWidth, h: t.offsetHeight };
+}
+
+/** The most a tile can grow and still fit in the visible area. */
+function maxZoom(t) {
+  return Math.max(1, Math.min((scroll.clientWidth - EDGE * 2) / t.offsetWidth, (scroll.clientHeight - EDGE * 2) / t.offsetHeight));
+}
+
+function zoomTo(t, k) {
+  if (k > 1.001) {
+    const b = restBox(t);
+    const origin = (at, size, room) => {
+      const near = clamp(at, 0, EDGE), far = room - clamp(room - at - size, 0, EDGE);
+      const to = Math.max(near, Math.min(at + size / 2 - (size * k) / 2, far - size * k));
+      return `${(((at - to) / (size * (k - 1))) * 100).toFixed(2)}%`;
+    };
+    t.style.transformOrigin = `${origin(b.x, b.w, scroll.clientWidth)} ${origin(b.y, b.h, scroll.clientHeight)}`;
+  }
+  t.style.setProperty('--zoom', k.toFixed(4));
+}
+
+function hoverZoom(t) {
+  const want = state.settings.view === 'list' ? 1.06 : Number(t.dataset.hz) || state.settings.hoverZoom;
+  zoomTo(t, Math.min(want, maxZoom(t)));
+}
+
 content.addEventListener('mouseover', (e) => {
   const t = e.target.closest('.tile');
-  if (!t || state.settings.view === '3d' || t.matches('.zoom-set:hover')) return;
-  for (const o of content.querySelectorAll('.zoom-set')) o.classList.remove('zoom-set');
+  if (!t || state.settings.view === '3d' || t.classList.contains('zoom-set')) return;
   unpinch(t);
-  const r = scroll.getBoundingClientRect(), b = t.getBoundingClientRect();
-  const ox = clamp((b.left + b.width / 2 - r.left) / r.width);
-  const oy = clamp((b.top + b.height / 2 - r.top) / r.height);
-  t.style.transformOrigin = `${(ox * 100).toFixed(1)}% ${(oy * 100).toFixed(1)}%`;
+  hoverZoom(t);
   t.classList.add('zoom-set');
 });
 
 // Trackpad: pinch on the window under the pointer and it grows with the fingers, like zooming into a photo.
-function baseZoom(t) {
-  return Number(t.dataset.zoom) || Number(getComputedStyle(t).getPropertyValue('--zoom')) || 1;
-}
+const zoomer = { tile: null, now: 1, to: 1, raf: 0, sharp: false };
 
 function unpinch(keep) {
+  if (zoomer.tile && zoomer.tile !== keep) {
+    cancelAnimationFrame(zoomer.raf);
+    zoomer.raf = 0;
+    zoomer.tile = null;
+  }
   for (const o of content.querySelectorAll('.pinched')) {
     if (o === keep) continue;
     o.classList.remove('pinched');
-    if (o.dataset.zoom0 === '') o.style.removeProperty('--zoom');
-    else o.style.setProperty('--zoom', o.dataset.zoom0);
-    delete o.dataset.zoom;
+    hoverZoom(o);
   }
 }
 
 function pinch(e) {
   const t = e.target.closest('.tile');
-  if (!t || state.settings.view === '3d' || drag) return;
-  if (!t.classList.contains('pinched')) {
-    t.dataset.zoom0 = t.style.getPropertyValue('--zoom');
+  if (!t || ['3d', 'list'].includes(state.settings.view) || drag || !live()) return;
+  if (zoomer.tile !== t || !t.classList.contains('pinched')) {
+    unpinch(t);
+    cancelAnimationFrame(zoomer.raf);
     // start from the size the window is shown at right now
-    t.dataset.zoom = String(t.getBoundingClientRect().width / t.offsetWidth || baseZoom(t));
+    zoomer.tile = t;
+    zoomer.now = zoomer.to = t.getBoundingClientRect().width / t.offsetWidth || 1;
+    zoomer.raf = 0;
+    zoomer.sharp = false;
     t.classList.add('pinched');
+    zoomTo(t, zoomer.now);
   }
-  const r = scroll.getBoundingClientRect();
-  const most = Math.max(1.2, Math.min((r.width * 0.96) / t.offsetWidth, (window.innerHeight * 0.94) / t.offsetHeight));
-  const z = clamp(baseZoom(t) * Math.exp(-e.deltaY * 0.012), 1, most);
-  t.dataset.zoom = String(z);
-  t.style.setProperty('--zoom', z.toFixed(4));
+  zoomer.to = clamp(zoomer.to * Math.exp(-e.deltaY * 0.012), 1, maxZoom(t));
+  if (!zoomer.raf) zoomer.raf = requestAnimationFrame(zoomTick);
 }
+
+// Trackpad steps are uneven; glide between them.
+function zoomTick() {
+  zoomer.raf = 0;
+  const t = zoomer.tile;
+  if (!t) return;
+  const diff = zoomer.to - zoomer.now;
+  zoomer.now = Math.abs(diff) < 0.003 ? zoomer.to : zoomer.now + diff * 0.45;
+  zoomTo(t, zoomer.now);
+  // the usual picture turns soft when blown up this far: fetch a sharper one of this window
+  if (!zoomer.sharp && zoomer.now * t.offsetWidth * devicePixelRatio > 1400) {
+    zoomer.sharp = true;
+    window.ws.sharp(Number(t.dataset.wid));
+  }
+  if (zoomer.now !== zoomer.to) zoomer.raf = requestAnimationFrame(zoomTick);
+}
+
+// Scrolling moves the tiles under a zoom that was measured before: measure again.
+scroll.addEventListener('scroll', () => {
+  for (const t of content.querySelectorAll('.zoom-set')) {
+    if (t.classList.contains('pinched')) zoomTo(t, zoomer.now);
+    else hoverZoom(t);
+  }
+}, { passive: true });
 
 // the pointer left the window: it goes back to its usual size
 content.addEventListener('mouseout', (e) => {
-  const t = e.target.closest('.tile.pinched');
-  if (t && !(e.relatedTarget && t.contains(e.relatedTarget))) unpinch();
+  const t = e.target.closest('.tile');
+  if (!t || (e.relatedTarget && t.contains(e.relatedTarget))) return;
+  t.classList.remove('zoom-set');
+  if (t.classList.contains('pinched')) unpinch();
 });
 
 // Trackpad: swipe a tile sideways with two fingers to close it.
@@ -767,6 +1142,7 @@ function swipeReset() {
 }
 
 scroll.addEventListener('wheel', (e) => {
+  if (!live()) return e.preventDefault(); // leftover movement while closing
   if (e.ctrlKey) { // a trackpad pinch arrives as a wheel event with Control set
     e.preventDefault();
     return pinch(e);
@@ -782,6 +1158,7 @@ scroll.addEventListener('wheel', (e) => {
   if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.4) return;
   const tile = e.target.closest('.tile');
   if (!tile && !swipe.tile) return;
+  if (!swipe.tile && tile.classList.contains('pinched')) return e.preventDefault(); // looking around in a big picture is not a wish to close it
   e.preventDefault();
   clearTimeout(swipe.timer);
   swipe.timer = setTimeout(swipeReset, 260); // the gesture (and its glide) is over
@@ -805,7 +1182,7 @@ const RANGES = {
   hoverZoom: (v) => `${Number(v).toFixed(2)}×`,
   tileSize: (v) => `${Math.round(v)} px`,
 };
-const TOGGLES = ['motion', 'gesture', 'allScreens'];
+const TOGGLES = ['motion', 'gesture', 'allScreens', 'desktops'];
 let sendTimer = 0;
 let pending = {};
 let listening = false;
@@ -819,7 +1196,7 @@ function applyLook() {
   document.body.classList.toggle('nomotion', !s.motion);
   for (const b of document.querySelectorAll('#sortSeg button')) b.classList.toggle('on', b.dataset.sort === s.sort);
   for (const b of document.querySelectorAll('#viewSeg button')) b.classList.toggle('on', b.dataset.view === s.view);
-  $('#sortSeg').style.opacity = s.view === 'float' ? '0.45' : '';
+  $('#sortSeg').classList.toggle('off', s.view === 'float'); // floating has its own order
   hintSwipe.hidden = s.view === '3d';
 }
 
@@ -843,11 +1220,11 @@ function fillPanel(st) {
 function takeState(st, rerender) {
   if (!st || !st.settings) return;
   const before = state.settings;
-  state.settings = { ...before, ...st.settings };
+  state.settings = { ...before, ...st.settings, ...pending }; // a slider still moving beats the echo of its last step
   applyLook();
   fillPanel(st);
   const s = state.settings;
-  if (rerender && (before.sort !== s.sort || before.view !== s.view || before.tileSize !== s.tileSize || before.hoverZoom !== s.hoverZoom)) render();
+  if (rerender && (before.sort !== s.sort || before.view !== s.view || before.tileSize !== s.tileSize || before.hoverZoom !== s.hoverZoom || before.desktops !== s.desktops)) redraw();
 }
 
 function setSetting(patch, now) {
@@ -873,7 +1250,10 @@ for (const k of Object.keys(RANGES)) {
     if (k === 'tileSize' || k === 'hoverZoom') render();
   });
 }
-for (const k of TOGGLES) $(`#s-${k}`).addEventListener('change', (e) => setSetting({ [k]: e.target.checked }, true));
+for (const k of TOGGLES) $(`#s-${k}`).addEventListener('change', (e) => {
+  setSetting({ [k]: e.target.checked }, true);
+  if (k === 'desktops') render();
+});
 $('#s-openAtLogin').addEventListener('change', (e) => window.ws.setSettings({ openAtLogin: e.target.checked }));
 
 $('#sortSeg').addEventListener('click', (e) => {
@@ -951,8 +1331,11 @@ async function captureHotkey(e) {
 
 // ---------- keyboard ----------
 
+let typedAt = -1e9;
 search.addEventListener('input', () => {
+  typedAt = performance.now();
   state.query = search.value.trim();
+  deck.pos = deck.target = 0; // the best match goes in front
   render();
 });
 
@@ -963,12 +1346,18 @@ function setAlt(on) {
 window.addEventListener('keyup', (e) => {
   if (e.key === 'Alt') setAlt(false);
 });
-window.addEventListener('blur', () => setAlt(false));
+window.addEventListener('blur', () => { setAlt(false); cancelDrag(); });
 
 window.addEventListener('keydown', (e) => {
   if (listening) return captureHotkey(e);
   if (e.key === 'Alt') setAlt(true);
   if (overlay.hidden) return;
+  if (!live()) return e.preventDefault();
+  if (drag) { // the mouse is busy; the only key that counts is the one to call it off
+    if (e.key !== 'Alt') e.preventDefault();
+    if (e.key === 'Escape') cancelDrag();
+    return;
+  }
 
   if (!prompt.hidden) {
     if (e.key === 'Escape') {
@@ -987,7 +1376,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   const cmd = e.metaKey;
-  const hasSel = state.sel.size > 0;
+  const hasSel = selectedIds().length > 0;
   const key = e.key.toLowerCase();
 
   if (e.key === 'Escape') {
@@ -999,8 +1388,9 @@ window.addEventListener('keydown', (e) => {
       search.value = '';
       state.query = '';
       render();
-    } else if (state.filterGroup) {
+    } else if (state.filterGroup || state.deskId) {
       state.filterGroup = null;
+      state.deskId = null;
       render();
     } else {
       window.ws.hide();
@@ -1010,14 +1400,17 @@ window.addEventListener('keydown', (e) => {
 
   if ((e.key === 'Backspace' || e.key === 'Delete') && hasSel && (cmd || !search.value)) {
     e.preventDefault();
+    // a key held down, or one press too many after clearing the search, is not a wish to close
+    if (e.repeat || (!cmd && performance.now() - typedAt < 700)) return;
     return run('close');
   }
 
   if (e.key === 'Enter') {
     e.preventDefault();
     if (hasSel) return run('raise');
-    const first = content.querySelector('.tile');
-    if (first && search.value) window.ws.act('raise', [first.dataset.id]);
+    const deep = state.settings.view === '3d';
+    const first = content.querySelector(deep ? '.tile.front' : '.tile');
+    if (first && (deep || search.value)) window.ws.act('raise', [first.dataset.id]);
     return;
   }
 
@@ -1053,6 +1446,11 @@ window.addEventListener('resize', () => {
 let enterTimer = 0;
 
 window.ws.onMode((m) => {
+  session++;
+  retries = 0;
+  sawEmpty = false;
+  typedAt = -1e9;
+  endDrag();
   takeState(m, false);
   if (m.mode === 'setup') {
     overlay.hidden = true;
@@ -1064,9 +1462,11 @@ window.ws.onMode((m) => {
   prompt.hidden = true;
   openSettings(!!m.openSettings);
   state.displayId = m.displayId == null ? null : m.displayId;
+  state.display = m.display || null;
   state.sel.clear();
   state.query = '';
   state.filterGroup = null;
+  state.deskId = null;
   search.value = '';
   scroll.scrollTop = 0;
   setAlt(false);
@@ -1076,32 +1476,34 @@ window.ws.onMode((m) => {
 
   // Draw the windows known from last time at once, so nothing waits on the system;
   // the fresh list replaces them a moment later, and only if something changed.
-  content.textContent = '';
   document.body.classList.remove('shown');
   document.body.classList.add('entering');
   clearTimeout(enterTimer);
-  listSig = '';
-  if (state.apps.length) {
-    listSig = signature();
-    render();
-    paintThumbs();
-  }
-  requestAnimationFrame(() => document.body.classList.add('shown'));
-  enterTimer = setTimeout(() => document.body.classList.remove('entering'), 330);
+  if (state.apps.length) render();
+  void document.body.offsetWidth; // settle the start position, then let it move
+  document.body.classList.add('shown');
+  enterTimer = setTimeout(() => document.body.classList.remove('entering'), 230);
 
   if (m.main !== false) search.focus();
-  refresh().then(() => loadThumbs());
+  // new pictures wait until the opening has finished, so they cannot make it stutter
+  refresh().then(() => setTimeout(loadThumbs, state.settings.motion ? 130 : 0));
 });
 
 window.ws.onLeave(() => {
   document.body.classList.remove('shown');
+  cancelDrag();
+  swipeReset();
 });
 
 window.ws.onSettings((st) => takeState(st, true));
 
 window.ws.onGroups((groups) => {
   state.groups = groups;
-  render();
+  if (state.filterGroup && !groups.some((g) => g.id === state.filterGroup)) {
+    state.filterGroup = null;
+    state.sel.clear();
+  }
+  redraw();
 });
 
 $('#grant').addEventListener('click', () => window.ws.grant());
