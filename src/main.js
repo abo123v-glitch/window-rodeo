@@ -257,6 +257,8 @@ const extras = makeExtras({
   thumbDir,
   icons: loadIcons,
   hide: () => hideOverlay(false, CATCH_MS),
+  onScreen: ([x, y, w, h]) => screen.getAllDisplays().some(({ workArea: a }) => // enough of it to grab
+    Math.min(x + w, a.x + a.width) - Math.max(x, a.x) > 80 && y >= a.y - 5 && y < a.y + a.height - 40 && h > 0),
 });
 
 // ---------- windows: one overlay per screen ----------
@@ -349,6 +351,7 @@ function cursorDisplay() {
 }
 
 function hideNow() {
+  if (mode === 'overlay') broadcast('leave'); // the pages have to know, or they go on working unseen
   clearInterval(trustTimer);
   for (const w of wins.values()) {
     if (w.isDestroyed()) continue;
@@ -473,6 +476,7 @@ async function openOverlay(extra) {
   if (mode !== 'hidden') return;
   mode = 'overlay';
   const mine = ++openNo;
+  extras.opened();
   warmList(); // the list is fetched while the window comes up, not after
   syncWindows();
   const cur = cursorDisplay();
@@ -576,12 +580,17 @@ async function buildList() {
   for (const a of data.apps) for (const w of a.windows) known.add(w.id);
   let groups = loadGroups();
   if (settings.xGroups) {
+    const before = JSON.stringify(groups);
     const kept = await extras.onList(data, groups);
-    if (JSON.stringify(kept) !== JSON.stringify(groups)) saveGroups(kept);
-    groups = kept;
+    const now = loadGroups();
+    if (JSON.stringify(now) !== before) groups = now; // a group was made meanwhile: that is newer
+    else {
+      if (JSON.stringify(kept) !== before) saveGroups(kept);
+      groups = kept;
+    }
   } else if (data.known && data.known.length) {
     const kept = groups
-      .map((g) => ({ ...g, members: g.members.filter((id) => known.has(id)) }))
+      .map((g) => ({ ...g, members: g.members.filter((id) => known.has(id) || id.startsWith('gone:')) })) // (those wait for a restart, see extras.js)
       .filter((g) => g.members.length);
     if (JSON.stringify(kept) !== JSON.stringify(groups)) saveGroups(kept);
     groups = kept;
@@ -720,7 +729,7 @@ async function captureThumbs() {
   // an app that was too slow to answer keeps its pictures: only closed windows lose them
   dropOldThumbs(new Set([...wids, ...(listed.known || [])]));
   const r = await shoot(dir, 1200, wids);
-  extras.readText(r.fresh, all.map((w) => w.wid));
+  extras.readText(r.fresh, all.map((w) => w.wid), mode === 'overlay');
   extras.foldersAhead();
   return { access: r.access, dir };
 }

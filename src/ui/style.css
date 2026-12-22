@@ -462,9 +462,11 @@ footer { flex: none; display: flex; justify-content: center; padding: 12px 48px 
 #unused { flex: none; }
 
 /* with every extra on, the top row gets long */
+body.morelooks #count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1400px) {
-  header { gap: 8px; }
-  .seg button { padding: 6px 8px; }
+  body.morelooks header { gap: 8px; padding-left: 32px; padding-right: 32px; }
+  body.morelooks .seg button { padding: 6px 8px; }
+  body.morelooks #search { min-width: 90px; }
 }
 
 /* short messages, above the footer */
@@ -521,6 +523,7 @@ footer { flex: none; display: flex; justify-content: center; padding: 12px 48px 
 .tile.pinned .pin::before { background: var(--accent-ink); }
 .tile.pinned .close, .tile.pinned:hover .close { display: none; }
 body.settings-open .tile:not(.pinned) .pin { visibility: hidden; }
+body.settings-open .tile .pin, body.settings-open .memrow button { pointer-events: none; } /* a click beside the panel only closes the panel */
 body.alt .tile.pinned:hover:not(.sel) { background: var(--tile-hover); color: var(--ink); }
 body.alt .tile.pinned:hover:not(.sel) .sub { color: var(--muted); }
 .view-float .tile .pin { left: 6px; top: 6px; width: 20px; height: 20px; }
@@ -584,6 +587,7 @@ body.alt .tile.pinned:hover:not(.sel) .sub { color: var(--muted); }
 #snap.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity 0.14s ease-out, transform 0.2s cubic-bezier(0.2, 0.9, 0.25, 1.1); }
 .layout { position: relative; flex: none; width: var(--w); height: 104px; transition: width 0.16s ease-out, height 0.16s ease-out, margin 0.16s ease-out, opacity 0.12s; }
 .layout.dim { opacity: 0.5; }
+body.snapwait #actions, body.snapwait #hint { visibility: hidden; }
 #snap.rest { bottom: 8px; padding: 7px 12px; }
 #snap.rest .layout { width: calc(var(--w) * 0.48); height: 50px; }
 #snap.rest .layout.dim { width: 0; margin-right: -14px; opacity: 0; overflow: hidden; }

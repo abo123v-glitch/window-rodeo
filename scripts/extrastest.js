@@ -53,7 +53,7 @@ function setup(on = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsextras-')
     HELPER: '/winctl', helper, settings: () => t.settings, send: (w, d) => t.sent.push([w, d]),
     writeJson: (f, d) => fs.writeFileSync(f, JSON.stringify(d)), dataFile: (n) => path.join(dir, n),
     freshList: async () => { const d = t.data(); await t.x.onList(d, []); return d; },
-    thumbDir: () => dir, icons: async () => {}, hide: () => t.sent.push(['hide']),
+    thumbDir: () => dir, icons: async () => {}, onScreen: ([x]) => x < 5000, hide: () => t.sent.push(['hide']),
   });
   return t;
 }
@@ -144,6 +144,54 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     ok('groups: an empty answer from macOS empties no group', (await t.x.onList({ ...t.data(), apps: [], known: [] }, [g]))[0].members, ['2:9']);
   }
 
+  // ---------- things that happen while something else is under way ----------
+  {
+    const t = setup({ xPin: true });
+    t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:5', 'Docs'), win('1:6', 'Other')] }];
+    t.folders = { '1:5': '/a/Docs', '1:6': '/a/Other' };
+    await t.x.onList(t.data(), []);
+    await t.x.run('pin', { ids: ['1:5'], on: true });
+    const list = t.x.onList(t.data(), []);
+    await t.x.run('pin', { ids: ['1:6'], on: true });
+    await list;
+    ok('pins: one set while the list is being read is kept', [t.x.isPinned('1:5'), t.x.isPinned('1:6'), file(t, 'pins.json').members], [true, true, ['1:5', '1:6']]);
+  }
+  {
+    const T = '/System/Applications/Utilities/Terminal.app', here = os.tmpdir();
+    const t = setup({ xPin: true });
+    t.apps = [{ name: 'Terminal', pid: 4, bundlePath: T, windows: [win('4:1', 'other', { path: here }), win('4:2', 'server', { path: here })] }];
+    await t.x.onList(t.data(), []);
+    await t.x.run('pin', { ids: ['4:2'], on: true });
+    t.apps = []; await t.x.onList(t.data(), []);
+    t.apps = [{ name: 'Terminal', pid: 5, bundlePath: T, windows: [win('5:1', 'other', { path: here }), win('5:2', 'server', { path: here })] }];
+    await t.x.onList(t.data(), []);
+    ok('pins: of two Terminals in one folder, the right one comes back', [t.x.isPinned('5:1'), t.x.isPinned('5:2')], [false, true]);
+  }
+  {
+    const t = setup({ xGroups: true });
+    t.apps = [{ name: 'N', pid: 2, bundlePath: NOTES, windows: [win('2:9', 'note')] }];
+    let g = await t.x.onList(t.data(), [{ id: 'g', members: ['2:9'] }]);
+    g = await t.x.onList({ ...t.data(), apps: [], known: ['0:0'] }, g); // no window left, but the app is still there
+    ok('groups: an app that takes its time to quit keeps its place', g[0] && g[0].members, ['2:9']);
+    g = await t.x.onList({ ...t.data(), apps: [], known: ['0:0'], running: {} }, g);
+    t.apps = [{ name: 'N', pid: 7, bundlePath: NOTES, windows: [win('7:1', 'note')] }];
+    g = await t.x.onList(t.data(), g);
+    ok('groups: and is back when it comes back', g[0] && g[0].members, ['7:1']);
+    g[0].info['7:1'].left = 1;
+    g = await t.x.onList({ ...t.data(), apps: [], known: ['0:0'] }, g);
+    ok('groups: closed by hand in an app that stays open, it is let go after a minute', g.length, 0);
+  }
+  {
+    const t = setup({ xUndo: true });
+    const one = fs.mkdtempSync(path.join(os.tmpdir(), 'one-')), two = fs.mkdtempSync(path.join(os.tmpdir(), 'two-'));
+    t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:5', 'images')] }, { name: 'Chrome', bundleId: 'com.google.Chrome', pid: 9, bundlePath: '/C.app', windows: [win('9:1', 'x', { path: one })] }];
+    t.folders = { '1:5': one };
+    await t.x.onList(t.data(), []); t.x.foldersAhead(); await wait(10);
+    t.folders = { '1:5': two }; t.x.opened(); await t.x.onList(t.data(), []);
+    const b = await t.x.beforeClose(['1:5', '9:1']);
+    ok('undo: the folder a window shows now, not the one before; no half a browser window', b.items.map((i) => i.path), [two]);
+  }
+
   // ---------- workspaces ----------
   {
     const t = setup({ xWork: true });
@@ -151,7 +199,7 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:5', path.basename(t.dir))] }, { name: 'N', pid: 2, bundlePath: NOTES, windows: [win('2:9', 'plan', { path: doc }), win('2:8', 'list')] }];
     t.folders = { '1:5': t.dir };
     await t.x.onList(t.data(), []);
-    ok('workspace: saves', await t.x.run('workSave', { name: 'W', ids: ['1:5', '2:9', '2:8', '9:9'] }), { n: 3 });
+    ok('workspace: saves', await t.x.run('workSave', { name: 'W', ids: ['1:5', '2:9', '2:8', '9:9'] }), { n: 3, left: 0 });
     const id = file(t, 'workspaces.json')[0].id;
     t.apps = [{ name: 'N', pid: 2, bundlePath: NOTES, windows: [win('2:12', 'renamed')] }];
     const from = ran.length;
@@ -161,6 +209,8 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     ok('workspace: says how many could not be opened', await t.x.run('workOpen', id), { n: 3, missing: 1 });
     await t.x.run('workDrop', id); const none = t.x.publicWorks().length; await t.x.run('workBack'); await t.x.run('workBack');
     ok('workspace: removed, and taken back once', [none, t.x.publicWorks().length, setup({ xWork: true }, t.dir).x.publicWorks().length], [0, 1, 1]);
+    t.apps = [{ name: 'Finder', pid: 1, bundlePath: FINDER, windows: [win('1:90', 'empty')] }]; await t.x.onList(t.data(), []);
+    ok('workspace: a folder that cannot be told is not saved as if it were', await t.x.run('workSave', { name: 'E', ids: ['1:90'] }), { n: 0, left: 1 });
     ok('workspace: a broken file is not a crash', (() => { fs.writeFileSync(path.join(t.dir, 'workspaces.json'), '{"a":1}'); try { return setup({ xWork: true }, t.dir).x.publicWorks(); } catch (e) { return String(e); } })(), []);
   }
 
@@ -201,8 +251,13 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     ok('text: afterwards only new pictures and unread windows', spawned[spawned.length - 1].args.slice(2), ['2', '3']);
     const q = spawned[spawned.length - 1];
     t.x.stopReading(); ok('text: a first run that is still warming up is not cut off', !!q.dead, false);
+    t.x.readText([], [1, 2, 3]); t.x.stopReading(); t.x.readText([], [1, 2, 3]);
+    ok('text: opened again in time, it goes on', q.stopSoon, false);
+    t.x.stopReading();
     q.stdout.emit('data', '{"wid":2,"text":"x"}\n'); await wait(20);
     ok('text: but stops after its first answer', [q.dead, spawned.length - at], [true, 2]);
+    t.x.readText([1], [1, 2, 3], false);
+    ok('text: nothing starts after the overlay has left', spawned.length - at, 2);
     ok('text: nothing is written to disk', fs.readdirSync(t.dir), []);
     t.settings.xText = false; t.x.apply();
   }
@@ -220,7 +275,7 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     t.auto = { status: 0 };
     const nasty = '"; do shell script "x" \\';
     const rows = [['w1', '1', nasty, 'https://a/1'], ['w1', '2', 'two', 'https://a/2'], ['w2', '3', 'three', 'chrome://settings']];
-    osaAnswer = (a) => (a[6] === 'list' ? JSON.stringify(rows) : JSON.stringify(JSON.parse(a[7]).map((r) => r[1])));
+    osaAnswer = (a) => (a[6] === 'list' ? JSON.stringify(rows) : JSON.stringify(JSON.parse(a[7]).map((r, i) => [i, r[0] === 'secret'])));
     const got = await t.x.run('tabs');
     ok('tabs: listed as they are', got.apps[0].windows.map((w) => w.title), [nasty, 'two', 'three']);
     const ids = got.apps[0].windows.map((w) => w.id);
@@ -232,6 +287,13 @@ const opened = (from) => ran.slice(from).filter((r) => r[0] === '/usr/bin/open')
     t.apps = [{ name: 'Chrome', pid: 9, bundlePath: '/C.app', windows: [win('9:1', 'c')] }]; await t.x.onList(t.data(), []);
     await t.x.run('pin', { ids: ['9:1'], on: true });
     ok('tabs: the last tab of a window stays while that browser has a pinned window', await t.x.run('tabsClose', [ids[0], ids[2]]), { done: 1, kept: 1 });
+    { const f3 = ran.length; await t.x.run('tabsClose', [JSON.stringify([CH, 'secret', '9', 'https://a/9'])]); await t.x.run('undo');
+      ok('tabs: a private page is not opened again outside its private window', opened(f3).some((o) => o.includes('https://a/9')), false); }
+    t.settings.xPin = false;
+    { const many = Array.from({ length: 45 }, (_, i) => JSON.stringify([CH, 'w3', String(i), `https://m/${i}`])); const f4 = ran.length;
+      const r = await t.x.run('tabsClose', many);
+      ok('tabs: many are closed a few at a time', [r.done, ran.slice(f4).filter((x) => x[7] === 'close').length], [45, 3]); }
+    t.settings.xPin = true;
     t.mem = [];
     ok('tabs: no browser open, none started', [(await t.x.run('tabs')).none, (await t.x.run('tabsClose', [ids[0]])).done], [true, 0]);
     osaAnswer = () => '[]';

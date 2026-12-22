@@ -89,7 +89,7 @@ Every desktop and full-screen app sits along the top, drawn small with its windo
 
 ### Groups for each project
 
-Select the windows for one project, name the group, and it stays in the bar at the top. One click shows exactly those windows, across apps, ready to raise together or tile side by side. A group lasts for as long as its windows stay open.
+Select the windows for one project, name the group, and it stays in the bar at the top. One click shows exactly those windows, across apps, ready to raise together or tile side by side. A group lasts for as long as its windows stay open, or longer with **Groups survive a restart** switched on.
 
 <p align="center">
   <img src="docs/img/groups.jpg" alt="The Client work group filtered: five windows from four apps, all selected">
@@ -111,6 +111,31 @@ Start typing and the pile shrinks to what matches the window title or app name. 
 - **Real window pictures** that grow when you point at them, so you can read a window before you pick it.
 - **Sort** by app, most recently used, newest, or name.
 - **Pick duplicates**: select the extra windows that share a title in one click.
+
+### Ten extras, off until you want them
+
+Open **Settings** and scroll to **Extras**. Each has its own switch, and one that is off runs nothing in the background.
+
+| Extra | What it does |
+|---|---|
+| **Undo close** | <kbd>⌘</kbd><kbd>Z</kbd> brings back the files, folders and browser tabs you just closed, where they were |
+| **Workspaces** | Save a set of windows under a name, and open it all again with one click |
+| **Groups survive a restart** | A group finds its windows again when their app, or your Mac, comes back |
+| **Clean up** | Points out windows you haven't used for days, and picks them all in one click |
+| **Peek** | Hold <kbd>Space</kbd> over a window to see it full size |
+| **Search inside windows** | Finds a window by the text in it, English and Arabic |
+| **Snap layouts** | Drag windows onto halves, thirds or quarters |
+| **Browser tabs** | See, search and close Chrome and Safari tabs |
+| **Pin** | A pinned window can't be closed from WindowSweep |
+| **Memory view** | Shows which apps are heavy, with one click to quit them |
+
+<p align="center">
+  <img src="docs/img/snap.jpg" alt="Snap layouts: dragging a window onto a quarter of the screen">
+</p>
+
+<p align="center">
+  <img src="docs/img/memory.jpg" alt="Memory view: apps sorted by the memory they use, each with a Quit button">
+</p>
 
 ### Make it look like yours
 
@@ -136,6 +161,8 @@ A settings panel inside the overlay: background darkness, background blur, how f
 | Choose how windows are laid out | ❌ | ✅ Grid, Floating, 3D, List |
 | Window titles always visible | ❌ | ✅ |
 | Adjustable blur, darkness and size | ❌ | ✅ |
+| Search the text inside windows | ❌ | ✅ (extra) |
+| Bring back what you just closed | ❌ | ✅ (extra) |
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>
 
@@ -157,6 +184,10 @@ A settings panel inside the overlay: background darkness, background blur, how f
 | <kbd>⌘</kbd><kbd>M</kbd> | Minimize the selection |
 | <kbd>⌘</kbd><kbd>A</kbd> / <kbd>⌘</kbd><kbd>I</kbd> | Select all / invert the selection |
 | <kbd>⌘</kbd><kbd>,</kbd> | Settings |
+| <kbd>⌘</kbd><kbd>Z</kbd> | Bring back what you just closed (extra) |
+| Hold <kbd>Space</kbd> | Peek at the window under the pointer (extra) |
+| Drag a window | Snap it to a part of the screen (extra) |
+| <kbd>⌘</kbd><kbd>P</kbd> | Pin or unpin the selection (extra) |
 | <kbd>esc</kbd> | Clear, then close |
 
 The shortcut can be changed in Settings.
@@ -195,6 +226,8 @@ npm run build
 
 Nothing leaves your Mac. WindowSweep has no account, no analytics and no network code. Window pictures are written to a temporary folder on your own disk and replaced each time the overlay opens.
 
+The extras keep to that too. The text in your windows is read by macOS on your own Mac and only ever kept in memory. Workspaces, pins and the days a window was last used are small files in the app's own folder. Browser tabs are read when you open the Tabs view, and not stored.
+
 <p align="right"><a href="#top">Back to top ⬆️</a></p>
 
 ## Good to know
@@ -202,6 +235,9 @@ Nothing leaves your Mac. WindowSweep has no account, no analytics and no network
 - **The swipe is shared with Mission Control.** To give four-finger swipe up to WindowSweep, turn Mission Control's gesture off in System Settings > Trackpad > More Gestures.
 - **It leans on private macOS calls** for window ids, window pictures, background blur and raw trackpad touches. That is what makes it possible, and also why a macOS update could break parts of it.
 - **Built and used on one Mac so far.** It is not notarized, which is why the first launch needs the Open Anyway step above.
+- **Browser tabs need one more permission.** The first time, the Tabs view shows an **Allow** button and macOS asks if WindowSweep may control that browser. It is only used to list, open and close tabs.
+- **Search inside windows warms up once.** The first time, macOS prepares its text reader, which can take half a minute. After that it is quick.
+- **Undo close brings back files, folders and tabs.** A window without a file behind it, such as a chat, cannot be opened again from outside.
 - **Rebuilding resets permissions** unless the build finds a local signing certificate at `~/Library/Application Support/WindowSweepSigning/ws.keychain-db`. With one, macOS keeps the permissions across rebuilds.
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>
@@ -210,8 +246,9 @@ Nothing leaves your Mac. WindowSweep has no account, no analytics and no network
 
 - `native/winctl.swift`: a small Swift helper that talks to macOS. It lists, closes, raises, minimizes and moves windows, captures their pictures and listens to the trackpad.
 - `src/main.js`: the Electron main process. Overlay windows per display, the shortcut, settings and groups.
+- `src/extras.js` and `src/ui/extras.js`: the optional extras.
 - `src/ui/`: the overlay itself, in plain HTML, CSS and JavaScript.
-- `scripts/build.js`: packaging, signing and install.
+- `scripts/build.js`: packaging, signing and install. `npm test` and `npm run test:main` check everything with made-up windows.
 - `docs/`: this page's pictures. The screenshots show made-up demo windows, rendered by `docs/src/make.js` through the app's `WS_DEMO` mode; the backdrop is generated artwork.
 
 <p align="right"><a href="#top">Back to top ⬆️</a></p>

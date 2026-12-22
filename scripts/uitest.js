@@ -522,15 +522,121 @@ const tests = {
     await js(`ws.emit('leave')`); const n = (await calls('x')).length; await wait(2800);
     return [(await calls('x')).length, n];
   },
+  // found in review
+  'snap: the slot that is lit gets the window, near its edge and with animation off': async () => {
+    await open({ xSnap: true, motion: false });
+    const drop = async (id, layout, zone, dy) => {
+      const a = await at(id);
+      await move(a.x, a.y); mouse('mouseDown', a.x, a.y); await move(a.x + 20, a.y + 20, held([])); await wait(200);
+      const z = await js(`const b=document.querySelector('.zone[data-layout="${layout}"][data-zone="${zone}"]').getBoundingClientRect();return [b.left+b.width/2,b.top+${dy}]`);
+      await move(...z, held([])); mouse('mouseUp', ...z); await wait(60);
+    };
+    await drop('1:1', 3, 0, 6); await drop('1:3', 3, 3, 6);
+    return [await js('return snap.slots'), ['1:1', null, null, '1:3']];
+  },
+  'snap: a double click on Cancel hits nothing behind it': async () => {
+    await open({ xSnap: true });
+    for (const id of ['1:1', '1:2', '1:3']) { const a = await at(id); await click(a.x, a.y, { modifiers: cmd }); }
+    await dragToZone('1:2', 3, 0); await wait(260);
+    const b = await js(`const r=[...snapEl.querySelectorAll('button')].pop().getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`);
+    await move(...b); await click(...b); await wait(60); await click(...b, { clickCount: 2 }); await wait(60);
+    return [[await calls('act'), await calls('arrange'), await calls('place'), (await sel()).length], [[], [], [], 3]];
+  },
+  'workspace: a double click on the cross removes one and opens none': async () => {
+    await open({ xWork: true }, `ws.works=[{id:'a',name:'Same',n:1},{id:'b',name:'Same',n:2}];ws.answers.workDrop=(id)=>{ws.works=ws.works.filter(w=>w.id!==id);ws.emit('x',{what:'works',data:ws.works})}`);
+    const b = await js(`const r=document.querySelector('.chip.work .x').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`);
+    await move(...b); await click(...b); await wait(60); await click(...b, { clickCount: 2 });
+    return [await calls('x'), [['workDrop', 'a']]];
+  },
+  'memory: an app that has quit keeps its row, so a second click quits nobody else': async () => {
+    await open({ xMem: true, view: 'mem' }, MEM);
+    const b = await js(`const r=document.querySelectorAll('.memrow button')[0].getBoundingClientRect();return [r.left+20,r.top+10]`);
+    await move(...b); await click(...b);
+    await js(`ws.answers.memory.apps.shift()`); await wait(1150);
+    await click(...b); await wait(30);
+    return [[(await calls('x')).filter((c) => c[0] === 'quit'), await js(`return [...document.querySelectorAll('.memrow button')].map(b=>b.textContent)`)], [[['quit', 1]], ['Closed', 'Quit', 'Quit']]];
+  },
+  'memory: a click beside the open settings only closes them, a drag is not a click, a click goes there': async () => {
+    await open({ xMem: true, view: 'mem' }, MEM);
+    const r = await js(`const r=document.querySelectorAll('.memrow')[1].getBoundingClientRect();return [r.left+80,r.top+20]`);
+    await js('openSettings(true)'); await move(...r); await click(...r);
+    const closed = await js('return settingsEl.hidden');
+    mouse('mouseDown', ...r); await move(r[0] + 60, r[1], held([])); mouse('mouseUp', r[0] + 60, r[1]); await wait(30);
+    const none = (await calls('x')).filter((c) => c[0] === 'front');
+    await click(...r);
+    return [[closed, none, (await calls('x')).filter((c) => c[0] === 'front')], [true, [], [['front', 2]]]];
+  },
+  'message: a double click on its button does not reach the window below': async () => {
+    await open({ xUndo: true, view: 'grid' }, `ws.many(60);ws.answers.undo={n:1}`);
+    await js(`closedAt=performance.now();ws.emit('x',{what:'undo',data:{n:1,title:'a',fresh:true}})`); await wait(260);
+    const b = await js(`const r=toast.querySelector('button').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`);
+    await move(...b); await click(...b); await wait(60); await click(...b, { clickCount: 2 }); await wait(30);
+    const now = [await acts('raise'), (await calls('x')).filter((c) => c[0] === 'undo').length];
+    await wait(420); await move(b[0] + 3, b[1]);
+    return [now, [[], 1]];
+  },
+  'undo: Command Z before the close is confirmed waits for it': async () => {
+    await open({ xUndo: true }, `ws.answers.undo={n:1}`);
+    await js(`undoable=1`);
+    const a = await at('1:2'); await move(a.x, a.y); await click(a.x, a.y, { modifiers: alt }); await press('z', cmd); await wait(40);
+    const early = (await calls('x')).length;
+    await js(`ws.emit('x',{what:'undo',data:{n:1,title:'win 2',fresh:true}})`); await wait(40);
+    return [[early, await calls('x')], [0, [['undo', null]]]];
+  },
+  'message: nothing old is shown at the next opening, only what failed': async () => {
+    await open({ xUndo: true, xWork: true });
+    await js(`ws.emit('leave');say('old');ws.emit('mode',ws.mode())`); await wait(700);
+    const old = await js(`return toast.classList.contains('on')`);
+    await js(`ws.emit('leave');fail('two were lost');ws.emit('mode',ws.mode())`); await wait(700);
+    return [[old, await js(`return toast.classList.contains('on')&&toast.textContent`)], [false, 'two were lost']];
+  },
+  'search inside: a window that just moved under the pointer is not opened': async () => {
+    await open({ xText: true });
+    await type('riyadh');
+    await js(`ws.emit('x',{what:'texts',data:[[12,'Riyadh']]})`); await wait(200);
+    const a = await at('2:12'); await move(a.x, a.y);
+    await js(`ws.emit('x',{what:'texts',data:[[3,'Riyadh']]});clearTimeout(textsSoon);redraw()`);
+    await click(a.x, a.y);
+    return [await acts('raise'), []];
+  },
+  'tabs: two quick closes, and none comes back in between': async () => {
+    await open({ xTabs: true, view: 'tabs' }, `${TABS};const all=ws.answers.tabs;let left=all.apps[0].windows;ws.answers.tabs=()=>({...all,apps:[{...all.apps[0],windows:structuredClone(left)}]});ws.answers.tabsClose=async(ids)=>{await new Promise(r=>setTimeout(r,ids[0].includes('a/1')?500:150));left=left.filter(w=>!ids.includes(w.id));return{done:1,kept:0}}`);
+    const ids = await shown();
+    await js(`closeIds([${JSON.stringify(ids[0])}]);closeIds([${JSON.stringify(ids[1])}])`); await wait(330);
+    const between = await shown(); await wait(400);
+    return [[between, await shown()], [[ids[2]], [ids[2]]]];
+  },
+  'workspaces: switched off and on again, the chips are back': async () => {
+    await open({ xWork: true }, `ws.works=[{id:'a',name:'A',n:1}]`);
+    await js(`$('#s-xWork').click()`); await wait(60);
+    const off = await js(`return document.querySelectorAll('.chip.work').length`);
+    await js(`$('#s-xWork').click()`); await wait(60);
+    return [[off, await js(`return document.querySelectorAll('.chip.work').length`)], [0, 1]];
+  },
+  'snap: a waiting layout goes away when the other screen changes the view': async () => {
+    await open({ xSnap: true });
+    await dragToZone('1:4', 3, 2);
+    await js(`ws.settings.view='list';ws.emit('settings',{settings:{...ws.settings}})`); await wait(40);
+    await press('Enter');
+    return [await calls('place'), []];
+  },
+  'every button of the top row stays on a 1280 screen with everything on': async () => {
+    await open(Object.fromEntries(['xUndo', 'xWork', 'xClean', 'xTabs', 'xPin', 'xMem', 'xSnap', 'xText', 'xPeek'].map((k) => [k, true])), `for(const w of ws.data.apps[0].windows){w.idle=9;w.title='same'}`);
+    win.setContentSize(1280, 800); await wait(120);
+    await js(`thumbs.access=false;state.displayId=1;for(const a of state.apps)for(const w of a.windows)w.displayId=1;render()`); await wait(60);
+    const right = await js(`return [$('#gear').getBoundingClientRect().right<=innerWidth-8, $('#dups').hidden, $('#unused').hidden, $('#thumbsOn').hidden]`);
+    win.setContentSize(W, H); await js('thumbs.access=true'); await wait(120);
+    return [right, [true, false, false, false]];
+  },
   'every switch can be turned on and off again without a trace': async () => {
     await open();
     const look = () => js(`return [content.innerHTML.replace(/style="[^"]*"| zoom-set/g,''), chips.innerHTML, document.body.className, $('#viewSeg').innerHTML, actions.innerHTML]`);
     const before = await look();
     await js(`for(const k of EXTRAS)$('#s-'+k).click()`); await wait(80);
-    const on = await js(`return EXTRAS.every(k=>state.settings[k])`);
+    const on = await js(`return EXTRAS.filter(k=>!state.settings[k])`);
     await js(`for(const k of EXTRAS)$('#s-'+k).click()`); await wait(700);
     const after = await look();
-    return [[on, before.map((b, i) => (b === after[i] ? 'same' : [b.slice(0, 300), after[i].slice(0, 300)]))], [true, before.map(() => 'same')]];
+    return [[on, before.map((b, i) => (b === after[i] ? 'same' : [b.slice(0, 300), after[i].slice(0, 300)]))], [[], before.map(() => 'same')]];
   },
 };
 

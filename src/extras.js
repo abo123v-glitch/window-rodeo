@@ -22,11 +22,13 @@ const EXTRAS = {
 const DAY = 864e5;
 const BROWSERS = { 'com.google.Chrome': 'chrome', 'com.brave.Browser': 'chrome', 'com.microsoft.edgemac': 'chrome', 'com.vivaldi.Vivaldi': 'chrome', 'org.chromium.Chromium': 'chrome', 'com.apple.Safari': 'safari' };
 const isFinder = (app) => /\/Finder\.app$/.test(app || '');
+const isFolder = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Asks a browser about its tabs. Everything that comes from outside goes in as an argument, never as code.
 const TABS_JXA = `function run(argv) {
   const [id, kind, what, json] = argv, app = Application(id);
+  const cut = (u) => (u || '').slice(0, 2000);
   if (!app.running()) return '[]';
   if (what === 'list') {
     const out = [];
@@ -34,37 +36,35 @@ const TABS_JXA = `function run(argv) {
     const names = kind === 'safari' ? app.windows.tabs.name() : app.windows.tabs.title();
     const urls = app.windows.tabs.url();
     const ids = kind === 'safari' ? null : app.windows.tabs.id();
-    wins.forEach((w, i) => (names[i] || []).forEach((n, j) => out.push([String(w), ids ? String(ids[i][j]) : String(j + 1), n || '', (urls[i] || [])[j] || ''])));
+    wins.forEach((w, i) => (names[i] || []).forEach((n, j) => out.push([String(w), ids ? String(ids[i][j]) : String(j + 1), n || '', cut((urls[i] || [])[j])])));
     return JSON.stringify(out);
   }
   const done = [];
-  for (const [w, t, url] of JSON.parse(json)) {
+  JSON.parse(json).forEach(([w, t, url], n) => {
     try {
       const win = app.windows.byId(isNaN(w) ? w : Number(w));
-      let tab, at = -1;
+      let at = -1;
       if (kind === 'safari') {
-        const urls = win.tabs.url();
-        at = urls[Number(t) - 1] === url ? Number(t) - 1 : urls.indexOf(url) === urls.lastIndexOf(url) ? urls.indexOf(url) : -1;
-        if (at < 0) continue;
-        tab = win.tabs[at];
-      } else {
-        at = win.tabs.id().map(String).indexOf(t);
-        if (at < 0) continue;
-        tab = win.tabs[at];
-      }
-      if (what === 'close') tab.close();
+        const urls = win.tabs.url().map(cut);
+        if (urls[Number(t) - 1] === url) at = Number(t) - 1;
+        else if (urls.indexOf(url) === urls.lastIndexOf(url)) at = urls.indexOf(url);
+      } else at = win.tabs.id().map(String).indexOf(t);
+      if (at < 0) return;
+      let hidden = false;
+      if (kind !== 'safari') try { hidden = win.mode() === 'incognito'; } catch (e) {}
+      if (what === 'close') win.tabs[at].close();
       else {
-        if (kind === 'safari') win.currentTab = tab; else win.activeTabIndex = at + 1;
+        if (kind === 'safari') win.currentTab = win.tabs[at]; else win.activeTabIndex = at + 1;
         win.index = 1;
         app.activate();
       }
-      done.push(t);
+      done.push([n, hidden]);
     } catch (e) {}
-  }
+  });
   return JSON.stringify(done);
 }`;
 
-module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshList, thumbDir, icons, hide }) => {
+module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshList, thumbDir, icons, hide, onScreen }) => {
   /** What was saved, or `empty` when there is nothing or it does not have the same shape. */
   const load = (name, empty) => {
     const kind = (v) => (Array.isArray(v) ? 'list' : v === null ? 'null' : typeof v);
@@ -77,21 +77,26 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   const thisBoot = (b) => Math.abs((b || 0) - boot) < 120;
   let last = new Map(); // window id -> { a: app, w: window }, as last listed
 
-  /** The folder of these Finder windows, which the list does not know. Remembered for as long as the window keeps its name. */
-  const folderOf = new Map(); // window id -> { title, path }
+  /**
+   * The folder of these Finder windows, which the list does not know. Remembered only until the overlay
+   * opens again: a window can move on to another folder of the same name.
+   */
+  const folderOf = new Map(); // window id -> { title, path, round }
+  let round = 0;
   async function folders(rows) {
     const out = {}, ask = [];
+    const mine = round;
     for (const { a, w } of rows) {
       if (w.path || !isFinder(a.bundlePath)) continue;
       const known = folderOf.get(w.id);
-      if (known && known.title === w.title) out[w.id] = known.path;
+      if (known && known.title === w.title && known.round === round) out[w.id] = known.path;
       else ask.push(w);
     }
     const got = ask.length ? await helper(['paths', ...ask.map((w) => w.id)]) : {};
     for (const w of ask) {
       if (!got[w.id]) continue; // still loading, or an empty folder: ask again next time
       out[w.id] = got[w.id];
-      folderOf.set(w.id, { title: w.title, path: got[w.id] });
+      folderOf.set(w.id, { title: w.title, path: got[w.id], round: mine });
     }
     return out;
   }
@@ -103,7 +108,8 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   }
 
   const asItem = ({ a, w }, paths) => ({
-    app: a.bundlePath, name: a.name, title: w.title, path: w.path || paths[w.id] || '', rect: [w.x, w.y, w.w, w.h],
+    // a browser window is more than the one file it may have in front
+    app: a.bundlePath, name: a.name, title: w.title, path: BROWSERS[a.bundleId] ? '' : w.path || paths[w.id] || '', rect: [w.x, w.y, w.w, w.h],
   });
 
   // ---------- recognising a window again, after its app or the Mac was restarted ----------
@@ -124,13 +130,20 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
         const same = !was || thisBoot(was.boot);
         if (same && at && (!was || was.app === at.a.bundlePath)) {
           members.push(id);
-          const path = at.w.path || (was && was.title === at.w.title ? was.path : undefined);
+          const seenAt = folderOf.get(id);
+          const path = at.w.path || (seenAt && seenAt.title === at.w.title ? seenAt.path : was && was.title === at.w.title ? was.path : undefined);
           info[id] = { app: at.a.bundlePath, title: at.w.title, path, boot: was ? was.boot : boot, seen: today };
         } else if (same && known.has(id)) {
           members.push(id);
           if (was) info[id] = was;
-        } else if (was && today - was.seen < 60 && !(same && (data.running || {})[id.split(':')[0]] === was.app)) {
-          // (its app still runs? then this window was simply closed, and the group lets go of it)
+        } else if (was && same && (data.running || {})[id.split(':')[0]] === was.app) {
+          // Its app still runs, so this window was simply closed and the group lets go of it.
+          // Unless the app has no window left at all: then it may be on its way out. Wait and see.
+          const others = data.apps.some((a) => String(a.pid) === id.split(':')[0]);
+          if (others || (was.left && Date.now() - was.left > 60000)) continue;
+          members.push(id);
+          info[id] = { ...was, left: was.left || Date.now() };
+        } else if (was && today - was.seen < 60) {
           const asleep = id.startsWith('gone:') ? id : `gone:${was.boot}:${id}`;
           members.push(asleep);
           info[asleep] = was;
@@ -152,13 +165,16 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
       const maybe = free.filter(({ a, w }) => asleep.some(({ was }) => was.app === a.bundlePath && was.title === w.title));
       const paths = await folders(maybe);
       for (const s of asleep) {
+        // For most apps the path is the document itself. For some (Terminal) it is only the folder they work in.
+        const byName = !s.was.path || (!isFinder(s.was.app) && isFolder(s.was.path));
         const fits = free.filter(({ a, w }) => {
           if (taken.has(w.id) || a.bundlePath !== s.was.app) return false;
           const shows = w.path || paths[w.id];
-          return s.was.path ? shows === s.was.path : !shows && !!s.was.title && w.title === s.was.title;
+          if (s.was.path ? shows !== s.was.path : !!shows) return false;
+          return !byName || (!!s.was.title && w.title === s.was.title);
         });
-        const twin = asleep.some((o) => o !== s && o.was.app === s.was.app && o.was.title === s.was.title);
-        if (!fits.length || (!s.was.path && (fits.length > 1 || twin))) continue;
+        const twin = asleep.some((o) => o !== s && o.was.app === s.was.app && o.was.title === s.was.title && o.was.path === s.was.path);
+        if (!fits.length || (byName && (fits.length > 1 || twin))) continue; // cannot tell which one it was
         const { w } = fits[0];
         taken.add(w.id);
         s.g.members[s.g.members.indexOf(s.id)] = w.id;
@@ -252,7 +268,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
 
   async function beforeClose(ids) {
     if (!settings().xUndo) return null;
-    const rows = ids.map((id) => last.get(id)).filter(Boolean);
+    const rows = ids.map((id) => last.get(id)).filter((r) => r && !BROWSERS[r.a.bundleId]);
     const paths = await folders(rows);
     const items = rows.map((r) => ({ id: r.w.id, ...asItem(r, paths) })).filter((it) => it.path);
     return items.length ? { items, gone: [] } : null;
@@ -309,7 +325,7 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
       const what = it.url || it.path;
       const ok = await open([...(quietly ? ['-g'] : []), '-a', it.app, ...(what ? [what] : [])]);
       if (!ok) missing++;
-      else if (it.rect && what && !it.url) wait.push(it);
+      else if (it.rect && what && !it.url && onScreen(it.rect)) wait.push(it);
     }
     for (const ms of [500, 900, 1600]) {
       if (!wait.length) break;
@@ -344,9 +360,13 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     const rows = ids.map((id) => last.get(id)).filter(Boolean);
     if (!rows.length) return { n: 0 };
     const paths = await folders(rows);
-    workspaces().push({ id: `w${Date.now()}`, name: String(name).slice(0, 60), items: rows.map((r) => asItem(r, paths)) });
-    saveWorks();
-    return { n: rows.length };
+    // a Finder window whose folder cannot be told (an empty one, say) could only come back as some other folder
+    const items = rows.map((r) => asItem(r, paths)).filter((it) => it.path || !isFinder(it.app));
+    if (items.length) {
+      workspaces().push({ id: `w${Date.now()}`, name: String(name).slice(0, 60), items });
+      saveWorks();
+    }
+    return { n: items.length, left: rows.length - items.length };
   }
 
   async function workOpen(id) {
@@ -366,8 +386,8 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
       else if (it.path || !started.has(it.app)) missing.push(it);
       started.add(it.app);
     }
+    if (here.length) await helper(['raise', ...here]); // first, or it would take the screen back seconds later
     const lost = await reopen(missing, false);
-    if (here.length) await helper(['raise', ...here]);
     return { n: work.items.length, missing: lost };
   }
 
@@ -378,14 +398,16 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
   let reader = null;
   let wanted = []; // the open windows, as last seen
 
-  function readText(fresh, open) {
+  /** `up`: is the overlay still there? If not, only note what is new for the next time. */
+  function readText(fresh, open, up = true) {
     if (!settings().xText) return;
     for (const wid of fresh) unread.add(wid);
+    if (!up) return;
     const wids = open.filter((wid) => unread.has(wid) || !texts.has(wid));
     for (const wid of [...texts.keys()]) if (!open.includes(wid)) texts.delete(wid);
     wanted = open;
     if (texts.size) send('texts', [...texts]);
-    if (reader) return;
+    if (reader) { reader.stopSoon = false; return; } // still at it, and wanted again
     send('reading', wids.length);
     if (!wids.length) return;
     const p = reader = spawn(HELPER, ['read', thumbDir(), ...wids.map(String)], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -486,12 +508,18 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
         todo = list.filter(([win]) => all.filter((r) => r[0] === win).length > list.filter((r) => r[0] === win).length);
         kept += list.length - todo.length;
       }
-      // from the last to the first, so the numbers of the others stay right
+      // from the last to the first, so the numbers of the others stay right;
+      // a few at a time, so one slow answer cannot lose track of what was closed
       todo = [...todo].sort((p, q) => Number(q[1]) - Number(p[1]));
-      if (!todo.length) continue;
-      const ok = (await osa([bundleId, kind, what, JSON.stringify(todo)], 15000)) || [];
-      done += ok.length;
-      if (what === 'close') for (const [, tab, url] of todo) if (ok.includes(tab) && /^https?:/.test(url)) gone.push({ app: b.bundlePath, url, title: url });
+      for (let i = 0; i < todo.length; i += 20) {
+        const part = todo.slice(i, i + 20);
+        for (const [n, hidden] of (await osa([bundleId, kind, what, JSON.stringify(part)], 15000)) || []) {
+          done++;
+          const url = part[n][2];
+          // a private page must not end up in the normal history
+          if (what === 'close' && !hidden && /^https?:/.test(url) && url.length < 2000) gone.push({ app: b.bundlePath, url, title: url });
+        }
+      }
     }
     if (gone.length && settings().xUndo) { closed.push({ items: [], gone }); if (closed.length > 20) closed.shift(); tellUndo(true); }
     return { done, kept };
@@ -521,9 +549,13 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     for (const id of folderOf.keys()) if (!last.has(id)) folderOf.delete(id);
     if (s.xGroups) groups = await keep(groups, data);
     if (s.xPin && pinned().members.length) {
-      const was = JSON.stringify(pins);
-      pins = (await keep([pins], data))[0] || { members: [], info: {} };
-      if (JSON.stringify(pins) !== was) writeJson(dataFile('pins.json'), pins);
+      const was = pins;
+      const kept = (await keep([was], data))[0] || { members: [], info: {} };
+      // pinned or unpinned something meanwhile? then that is newer
+      if (pins === was && JSON.stringify(kept) !== JSON.stringify(was)) {
+        pins = kept;
+        writeJson(dataFile('pins.json'), pins);
+      }
       for (const { w } of last.values()) w.pinned = pins.members.includes(w.id);
     }
     if (s.xClean) {
@@ -537,6 +569,9 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     }
     return groups;
   }
+
+  /** The overlay is opening: what was known about folders may be out of date. */
+  const opened = () => { round++; };
 
   /** Follow the switches: start and stop what runs in the background. */
   function apply() {
@@ -586,6 +621,6 @@ module.exports = ({ HELPER, helper, settings, send, writeJson, dataFile, freshLi
     try { return (await fn(arg)) || {}; } catch (e) { return { error: String(e && e.message) }; }
   }
 
-  return { onList, describe, foldersAhead, apply, run, beforeClose, afterClose, isPinned, readText, stopReading, publicWorks, stop: () => { watch(false); if (reader) reader.kill(); } };
+  return { onList, opened, describe, foldersAhead, apply, run, beforeClose, afterClose, isPinned, readText, stopReading, publicWorks, stop: () => { watch(false); if (reader) reader.kill(); } };
 };
 module.exports.EXTRAS = EXTRAS;

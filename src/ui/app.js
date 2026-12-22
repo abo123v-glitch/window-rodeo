@@ -747,7 +747,8 @@ function paintSelection() {
   }
   hint.hidden = n > 0;
   actions.hidden = n === 0;
-  selcount.textContent = n === 1 ? '1 window' : `${n} windows`;
+  const what = state.settings.view === 'tabs' ? 'tab' : 'window';
+  selcount.textContent = n === 1 ? `1 ${what}` : `${n} ${what}s`;
 }
 
 /**
@@ -818,12 +819,12 @@ let closeCheck = 0;
 
 async function closeIds(ids) {
   if (ids.some(isTab)) {
-    closedAt = performance.now();
+    noteClose();
     return closeTabs(ids.filter(isTab));
   }
   ids = withoutPinned(ids.filter((id) => !closing.has(id)));
   if (!ids.length) return;
-  closedAt = performance.now();
+  noteClose();
   for (const t of content.querySelectorAll('.tile')) if (ids.includes(t.dataset.id)) t.classList.add('going');
   ids.forEach((id) => { state.sel.delete(id); closing.set(id, session); });
   paintSelection();
@@ -976,6 +977,7 @@ scroll.addEventListener('mousedown', (e) => {
     moved: false,
     far: false,
     tile: e.target.closest('.tile'),
+    row: e.target.closest('.memrow'),
     alt: e.altKey,
     pick: e.metaKey || e.ctrlKey || e.shiftKey,
     base: new Set(state.sel),
@@ -1048,7 +1050,7 @@ window.addEventListener('mousemove', (e) => {
       snapStart(drag);
       return snapMove(e);
     }
-    if (state.settings.view === '3d') return; // the deck has no lasso
+    if (state.settings.view === '3d' || state.settings.view === 'mem') return; // nothing to catch with a box
     drag.moved = true;
     document.body.classList.remove('entering');
     document.body.classList.add('dragging'); // every tile is back at its own size at once, so the boxes are true
@@ -1064,9 +1066,10 @@ window.addEventListener('mouseup', (e) => {
   drag.last = e;
   updateLasso(); // the last bit of movement counts too
   const d = drag;
+  const zone = snap.over;
   endDrag();
   if (redrawLater) setTimeout(redraw); // a refresh came in meanwhile; draw it after this click is handled
-  if (d.snap) return snapDrop(e);
+  if (d.snap) return snapDrop(zone);
   if (d.moved) {
     // Option held while dragging: close everything the lasso touched.
     if (d.alt || e.altKey) {
@@ -1076,6 +1079,7 @@ window.addEventListener('mouseup', (e) => {
     }
     return;
   }
+  if (d.row && !d.far) return window.ws.x('front', Number(d.row.dataset.pid));
   if (!d.tile || d.far) return; // pressed, moved away, let go: not a click
   const id = d.tile.dataset.id;
   if (d.alt || e.altKey) {
@@ -1088,6 +1092,7 @@ window.addEventListener('mouseup', (e) => {
     else state.sel.add(id);
     return paintSelection();
   }
+  if ((xOn('xText') || isTab(id)) && justMoved()) return; // text or tabs came in just now and moved another one here
   goTo(id); // a plain click goes straight to that window
 });
 
@@ -1293,12 +1298,15 @@ function takeState(st, rerender) {
   if (!st || !st.settings) return;
   const before = state.settings;
   state.settings = { ...before, ...st.settings, ...pending }; // a slider still moving beats the echo of its last step
+  const works = JSON.stringify(state.works);
   if (st.works) state.works = st.works;
   applyLook();
   fillPanel(st);
   const s = state.settings;
   if (rerender && (before.sort !== s.sort || before.view !== s.view || before.tileSize !== s.tileSize || before.hoverZoom !== s.hoverZoom || before.desktops !== s.desktops
     || before.cleanDays !== s.cleanDays || EXTRAS.some((k) => !!before[k] !== !!s[k]))) redraw();
+  if (rerender && JSON.stringify(state.works) !== works) renderChips();
+  if (rerender && (before.view !== s.view || !s.xSnap) && snap.slots.length) snapReset(); // changed on the other screen
   if (rerender && before.view !== s.view) enterView();
 }
 

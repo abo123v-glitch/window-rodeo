@@ -61,7 +61,7 @@ const ws = {
     return { ok: true };
   },
   place: async (items) => { ws.calls.push(['place', items]); },
-  x: async (what, arg) => { ws.calls.push(['x', what, arg]); const a = ws.answers[what]; return (typeof a === 'function' ? a(arg) : a) || {}; },
+  x: async (what, arg) => { ws.calls.push(['x', what, arg]); const a = ws.answers[what]; return structuredClone((await (typeof a === 'function' ? a(arg) : a)) || {}); },
   tabsGrant: async (id) => { ws.calls.push(['tabsGrant', id]); },
   arrange: async (ids) => { ws.calls.push(['arrange', ids]); },
   saveGroups: async (g) => { ws.calls.push(['groups', g]); ws.data.groups = g; },
@@ -71,7 +71,13 @@ const ws = {
   sharp: async (wid) => { ws.calls.push(['sharp', wid]); },
   grantScreen: async () => {},
   grant: async () => {},
-  setSettings: async (p) => { Object.assign(ws.settings, p); return { settings: { ...ws.settings }, hotkey: '⌃⌘W', hotkeyOk: true, canBlur: true }; },
+  setSettings: async (p) => {
+    Object.assign(ws.settings, p);
+    const st = { settings: { ...ws.settings }, works: ws.settings.xWork ? ws.works : [], hotkey: '⌃⌘W', hotkeyOk: true, canBlur: true };
+    await new Promise((r) => setTimeout(r, 5));
+    ws.emit('settings', structuredClone(st));
+    return st;
+  },
   onMode: listen('mode'), onLeave: listen('leave'), onSettings: listen('settings'), onGroups: listen('groups'), onThumbs: listen('thumbs'), onX: listen('x'),
 };
 ws.reset({});

@@ -21,7 +21,7 @@ let toastTimer = 0;
 let sayLater = ''; // for something that went wrong after the overlay had left
 
 function say(text, label, act) {
-  if (!live()) { sayLater = text; return; }
+  if (!live()) return;
   toast.replaceChildren(el('span', '', text));
   if (label) {
     const b = el('button', '', label);
@@ -35,7 +35,37 @@ function say(text, label, act) {
 
 function hush() {
   clearTimeout(toastTimer);
+  if (toast.classList.contains('on')) shield(toast);
   toast.classList.remove('on');
+}
+// it does not run out while someone is about to press it
+toast.addEventListener('mouseenter', () => clearTimeout(toastTimer));
+toast.addEventListener('mouseleave', () => { if (toast.classList.contains('on')) toastTimer = setTimeout(hush, 2500); });
+
+/** Something did not work. If the overlay has left already, say it at the next opening. */
+function fail(text) {
+  if (live()) say(text);
+  else sayLater = text;
+}
+
+// Where something just went away, a second click would hit whatever was behind it.
+// So for a moment that spot takes no clicks.
+let shielded = { until: 0, box: null };
+let blocked = false;
+function shield(what, ms = 420) {
+  shielded = { until: performance.now() + ms, box: what.getBoundingClientRect() };
+}
+for (const type of ['mousedown', 'mouseup', 'click']) {
+  window.addEventListener(type, (e) => {
+    if (type === 'mousedown') {
+      const { until, box } = shielded;
+      blocked = performance.now() < until && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+    }
+    if (!blocked || (type === 'click' && !e.detail)) return; // (a click made with the keyboard has no detail)
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (type === 'click') blocked = false;
+  }, true);
 }
 
 const short = (s) => (s.length > 42 ? `${s.slice(0, 40)}…` : s);
@@ -44,12 +74,30 @@ const short = (s) => (s.length > 42 ? `${s.slice(0, 40)}…` : s);
 
 let undoable = 0;
 let closedAt = -1e9; // the last time something was closed from this screen
+let undoHeard = true; // has the app said yet whether that can be undone?
+let undoWanted = 0; // asked for before it had
+
+function noteClose() {
+  closedAt = performance.now();
+  undoHeard = false;
+}
+
+/** Command Z. A close takes a moment to be confirmed; a quick Command Z waits for it rather than undo the one before. */
+function undoKey() {
+  if (undoHeard || performance.now() - closedAt > 2600) return undoClose();
+  clearTimeout(undoWanted);
+  undoWanted = setTimeout(() => {
+    undoWanted = 0;
+    undoHeard = true;
+    say('That one cannot be brought back');
+  }, 2600);
+}
 
 async function undoClose() {
   undoable = 0;
   hush();
   const r = await window.ws.x('undo');
-  if (r.missing) say(r.missing === 1 ? 'One could not be opened again' : `${r.missing} could not be opened again`);
+  if (r.missing) fail(r.missing === 1 ? 'One could not be opened again' : `${r.missing} could not be opened again`);
   else if (r.n) say(r.n === 1 ? 'It is back' : `${r.n} windows are back`);
 }
 
@@ -65,13 +113,14 @@ function workChips() {
     x.title = 'Remove this workspace (windows stay open)';
     x.addEventListener('click', async (e) => {
       e.stopPropagation();
+      shield(chips); // the next chip moves up into its place
       await window.ws.x('workDrop', work.id);
       say(`Removed “${short(work.name)}”`, 'Keep it', () => window.ws.x('workBack'));
     });
     chip.append(x);
     chip.addEventListener('click', async () => {
       const r = await window.ws.x('workOpen', work.id);
-      if (r.missing) say(`${work.name}: ${r.missing} of ${r.n} could not be opened`);
+      if (r.missing) fail(`${work.name}: ${r.missing} of ${r.n} could not be opened`);
     });
     chips.append(chip);
   }
@@ -80,7 +129,8 @@ function workChips() {
 async function saveWork(name, ids) {
   ids.forEach((id) => state.sel.delete(id));
   const r = await window.ws.x('workSave', { name, ids });
-  if (r.n) say(`Saved “${short(name)}”`);
+  const lost = r.left ? ` Not in it: ${r.left === 1 ? 'one Finder window whose folder is' : `${r.left} Finder windows whose folders are`} empty.` : '';
+  if (r.n || r.left) say(r.n ? `Saved “${short(name)}”.${lost}` : 'An empty folder cannot be saved.');
 }
 
 // ---------- clean up ----------
@@ -236,6 +286,7 @@ const snap = { layout: -1, slots: [], ghost: null, ids: [], over: null };
 const snapWants = (d) => xOn('xSnap') && d.tile && !d.alt && !d.pick && !aside();
 
 function snapStart(d) {
+  hush(); // it would lie over the layouts
   const id = d.tile.dataset.id;
   // dragging one of several picked windows brings the others along
   snap.ids = state.sel.has(id) ? [id, ...selectedIds().filter((x) => x !== id)] : [id];
@@ -275,9 +326,8 @@ function snapGhostOff() {
   else snapEl.classList.remove('on');
 }
 
-function snapDrop(e) {
-  const under = document.elementFromPoint(e.clientX, e.clientY);
-  const zone = under && under.closest('.zone');
+/** `zone` is the slot that was lit when the button went up; the panel changes size right after. */
+function snapDrop(zone) {
   if (!zone) return;
   const layout = Number(zone.dataset.layout), first = Number(zone.dataset.zone);
   const n = LAYOUTS[layout].length;
@@ -297,8 +347,10 @@ function snapPlace() {
 }
 
 function snapReset() {
+  if (snap.slots.some(Boolean)) shield(snapEl);
   snap.layout = -1;
   snap.slots = [];
+  document.body.classList.remove('snapwait');
   snapEl.classList.remove('on');
 }
 
@@ -331,6 +383,7 @@ function snapPaint() {
   if (!snapEl.childElementCount) snapBuild();
   const some = snap.slots.some(Boolean);
   snapEl.style.setProperty('--w', `${Math.round((104 * innerWidth) / innerHeight)}px`);
+  document.body.classList.toggle('snapwait', some); // its buttons take the place of the others
   snapEl.classList.toggle('rest', !snap.ghost); // waiting for the next window: small, so nothing is covered
   for (const b of snapEl.querySelectorAll('button')) b.hidden = !some;
   [...snapEl.querySelectorAll('.layout')].forEach((mini, l) => {
@@ -353,14 +406,18 @@ function snapPaint() {
 // ---------- browser tabs ----------
 
 let tabsNo = 0;
+const tabsClosing = new Set();
 
 async function loadTabs() {
   const no = ++tabsNo;
   const r = await window.ws.x('tabs');
   if (no !== tabsNo || state.settings.view !== 'tabs') return;
   const apps = r.apps || [];
-  for (const a of apps) for (const w of a.windows) { w.path = w.url; w.wid = 0; }
-  state.tabs = { apps, ask: r.ask || [], refused: r.refused || [], none: !!r.none, failed: !r.apps };
+  for (const a of apps) {
+    a.windows = a.windows.filter((w) => !tabsClosing.has(w.id));
+    for (const w of a.windows) { w.path = w.url; w.wid = 0; }
+  }
+  state.tabs = { apps: apps.filter((a) => a.windows.length), ask: r.ask || [], refused: r.refused || [], none: !!r.none, failed: !r.apps };
   const alive = new Set(apps.flatMap((a) => a.windows.map((w) => w.id)));
   for (const id of [...state.sel]) if (isTab(id) && !alive.has(id)) state.sel.delete(id);
   for (const id of tileCache.keys()) if (isTab(id) && !alive.has(id)) tileCache.delete(id);
@@ -369,7 +426,7 @@ async function loadTabs() {
 
 async function closeTabs(ids) {
   for (const t of content.querySelectorAll('.tile')) if (ids.includes(t.dataset.id)) t.classList.add('going');
-  ids.forEach((id) => state.sel.delete(id));
+  ids.forEach((id) => { state.sel.delete(id); tabsClosing.add(id); });
   paintSelection();
   tabsNo++; // a list still on its way would show them again
   setTimeout(() => {
@@ -379,6 +436,7 @@ async function closeTabs(ids) {
     redraw();
   }, 100);
   const r = await window.ws.x('tabsClose', ids);
+  ids.forEach((id) => tabsClosing.delete(id));
   if (r.kept) say(r.kept === 1 ? 'That tab stays: its window is pinned' : `${r.kept} tabs stay: their window is pinned`);
   if (live() && state.settings.view === 'tabs') loadTabs();
 }
@@ -415,9 +473,11 @@ async function loadMem() {
   const apps = r.apps || [];
   // The order stays as it was when the view opened, or a row could slide under the pointer just before a click.
   const place = new Map((state.mem ? state.mem.apps : []).map((a, i) => [a.pid, i]));
+  // For the same reason an app that has quit keeps its row, marked as closed, until the view is opened again.
+  for (const a of state.mem ? state.mem.apps : []) if (!apps.some((b) => b.pid === a.pid)) apps.push({ ...a, gone: true });
   apps.sort((a, b) => (place.get(a.pid) ?? 1e6) - (place.get(b.pid) ?? 1e6) || b.bytes - a.bytes);
   state.mem = { apps, total: r.total || 0 };
-  for (const pid of [...quitting.keys()]) if (!apps.some((a) => a.pid === pid)) quitting.delete(pid);
+  for (const pid of [...quitting.keys()]) if (!apps.some((a) => a.pid === pid && !a.gone)) quitting.delete(pid);
   paintMem();
   memTimer = setTimeout(loadMem, 2500);
 }
@@ -437,20 +497,21 @@ function paintMem() {
   const rows = apps.map((a) => {
     let row = memRows.get(a.pid);
     if (!row) memRows.set(a.pid, (row = buildMemRow(a)));
-    row.querySelector('.size').textContent = size(a.bytes);
-    row.querySelector('.n').textContent = a.windows === 1 ? '1 window' : a.windows ? `${a.windows} windows` : '';
-    row.querySelector('.bar i').style.width = `${Math.max(1, (a.bytes / most) * 100).toFixed(1)}%`;
+    row.querySelector('.size').textContent = a.gone ? '' : size(a.bytes);
+    row.querySelector('.n').textContent = a.gone ? '' : a.windows === 1 ? '1 window' : a.windows ? `${a.windows} windows` : '';
+    row.querySelector('.bar i').style.width = `${(a.gone ? 0 : Math.max(1, (a.bytes / most) * 100)).toFixed(1)}%`;
     row.classList.toggle('heavy', !!state.mem.total && a.bytes > state.mem.total / 8);
-    row.classList.toggle('leaving', quitting.has(a.pid));
+    row.classList.toggle('leaving', quitting.has(a.pid) || !!a.gone);
     const b = row.querySelector('button');
     b.hidden = !!a.fixed;
-    b.disabled = !!a.pinned || quitting.has(a.pid);
-    b.textContent = quitting.has(a.pid) ? 'Quitting…' : a.pinned ? 'Has a pin' : 'Quit';
+    b.disabled = !!a.pinned || !!a.gone || quitting.has(a.pid);
+    b.textContent = a.gone ? 'Closed' : quitting.has(a.pid) ? 'Quitting…' : a.pinned ? 'Has a pin' : 'Quit';
     return row;
   });
   if (rows.length !== list.children.length || rows.some((r, i) => list.children[i] !== r)) list.replaceChildren(...rows);
   if (!rows.length) list.replaceChildren(el('div', 'empty', 'No app matches that.'));
-  countEl.textContent = `${apps.length} apps · ${size(apps.reduce((n, a) => n + a.bytes, 0))}`;
+  const open = apps.filter((a) => !a.gone);
+  countEl.textContent = `${open.length} apps · ${size(open.reduce((n, a) => n + a.bytes, 0))}`;
 }
 
 function buildMemRow(a) {
@@ -462,7 +523,7 @@ function buildMemRow(a) {
   const quit = el('button', '', 'Quit');
   quit.addEventListener('click', (e) => { e.stopPropagation(); quitApp(a); });
   row.append(icon, el('span', 'name', a.name), el('span', 'n'), bar, el('span', 'size'), quit);
-  row.addEventListener('click', () => { if (live()) window.ws.x('front', a.pid); });
+  row.dataset.pid = a.pid; // a click on the row is handled with those on the tiles, in app.js
   return row;
 }
 
@@ -491,6 +552,7 @@ function extrasLook() {
   $('#viewSeg [data-view="mem"]').hidden = !xOn('xMem');
   $('#cleanField').hidden = !xOn('xClean');
   document.body.classList.toggle('pins', xOn('xPin'));
+  document.body.classList.toggle('morelooks', xOn('xTabs') || xOn('xMem'));
   const act = (name) => actions.querySelector(`[data-act="${name}"]`);
   act('work').hidden = !xOn('xWork') || view === 'tabs';
   act('pin').hidden = !xOn('xPin') || view === 'tabs';
@@ -525,6 +587,9 @@ function extraSwitched(k) {
 }
 
 function extrasOpen() {
+  clearTimeout(undoWanted);
+  undoWanted = 0;
+  undoHeard = true;
   hush();
   peekEnd();
   snapReset();
@@ -564,9 +629,9 @@ function extrasKey(e, hasSel) {
     if (!e.repeat) peekStart();
     return true;
   }
-  if (xOn('xUndo') && cmd && !e.shiftKey && key === 'z' && undoable && !search.value) {
+  if (xOn('xUndo') && cmd && !e.shiftKey && key === 'z' && !search.value && (undoable || !undoHeard)) {
     e.preventDefault();
-    if (!e.repeat) undoClose();
+    if (!e.repeat) undoKey();
     return true;
   }
   if (xOn('xPin') && cmd && key === 'p' && hasSel && !aside()) {
@@ -580,11 +645,23 @@ function extrasKey(e, hasSel) {
 const heard = {
   undo({ n, title, fresh }) {
     undoable = n;
+    if (fresh) undoHeard = true;
+    if (fresh && undoWanted) {
+      clearTimeout(undoWanted);
+      undoWanted = 0;
+      return void undoClose();
+    }
     if (!n || !fresh || performance.now() - closedAt > 9000) return;
     say(n === 1 ? `Closed “${short(title || 'window')}”` : `${n} windows can come back`, 'Bring back ⌘Z', undoClose);
   },
   works(list) { state.works = list; renderChips(); },
-  refresh() { if (live()) refreshSoon(); },
+  refresh() {
+    if (!live()) return;
+    refreshSoon();
+    const again = () => { if (live() && state.settings.view === 'tabs') loadTabs(); };
+    again();
+    setTimeout(again, 1000); // a browser needs a moment to open a page
+  },
   reading(n) {
     reading = n;
     if (state.query && live() && !n) heardTexts();
